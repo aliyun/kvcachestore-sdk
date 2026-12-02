@@ -25,8 +25,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'KVCS release version (e.g. 0.8.0)'
-        required: true
+        description: 'KVCS release version (e.g. 0.8.0). Empty = read from the VERSION file.'
+        required: false
         type: string
       push-latest:
         description: 'Also tag :latest'
@@ -73,6 +73,7 @@ jobs:
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             V='${{ inputs.version }}'
+            [ -n "$V" ] || V=$(tr -d '[:space:]' < VERSION)
             TAG_BASE='${{ inputs.tag }}'
             [ -n "$TAG_BASE" ] || TAG_BASE="$V"
           else
@@ -127,6 +128,8 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tags: ${{ steps.meta.outputs.tags }}
     steps:
+      - uses: actions/checkout@v5
+
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -140,6 +143,7 @@ jobs:
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             V='${{ inputs.version }}'
+            [ -n "$V" ] || V=$(tr -d '[:space:]' < VERSION)
             TAG_BASE='${{ inputs.tag }}'
             [ -n "$TAG_BASE" ] || TAG_BASE="$V"
             TAGS=("$TAG_BASE")

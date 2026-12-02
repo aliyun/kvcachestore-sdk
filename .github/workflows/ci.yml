@@ -50,6 +50,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Resolve version
+        id: meta
+        run: |
+          V=$(tr -d '[:space:]' < VERSION)
+          case "$V" in
+            ''|*[!0-9a-zA-Z._~-]*) echo "ERROR: bad VERSION file: $V" >&2; exit 2 ;;
+          esac
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
       - name: Build image (amd64, no push)
         uses: docker/build-push-action@v6
         with:
@@ -58,7 +67,7 @@ jobs:
           load: true
           tags: kvcs-${{ matrix.component }}:ci
           build-args: |
-            KVCS_VERSION=0.8.0
+            KVCS_VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha,scope=ci-${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=ci-${{ matrix.component }}
           provenance: false
