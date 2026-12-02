@@ -13,7 +13,7 @@ FROM ${BASE_IMAGE}
 
 ARG KVCS_VERSION=0.8.0
 ARG KVCS_ILOGTAIL_VERSION=0.4.5
-ARG KVCS_REPO_URL=https://kvcachestore.oss-cn-hangzhou.aliyuncs.com
+ARG KVCS_REPO_URL=https://kvcachestore.oss-accelerate.aliyuncs.com
 ARG KVCS_GPG_KEY_URL=${KVCS_REPO_URL}/gpg/kvcachestore-release.asc
 # ── Base layer: download + ops tooling ──
 RUN set -e; \
