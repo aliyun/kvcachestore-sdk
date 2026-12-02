@@ -32,8 +32,9 @@ jobs:
 
       - name: actionlint
         run: |
-          bash <(curl -fsSL \
-            https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          set -euo pipefail
+          bash <(curl -fsSL --retry 5 --retry-delay 3 \
+            https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) 1.7.12
           ./actionlint -color
 
   build:
