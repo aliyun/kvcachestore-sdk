@@ -1,0 +1,79 @@
+# PR validation: lint + per-component image build and smoke test.
+# amd64 only — multi-arch is the publish workflow's job.
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Shell syntax
+        run: |
+          bash -n docker/kvcs-efc/docker-entrypoint.sh
+          bash -n docker/kvcs-sdk-client/client-smoke.sh
+
+      - name: Python syntax
+        run: |
+          python3 -m py_compile docker/kvcs-efc/disk-init.py \
+            docker/kvcs-efc/smoketest.py
+
+      - name: Secret and internal endpoint scan
+        run: |
+          ! grep -rniE 'id_rsa|BEGIN.{0,20}PRIVATE KEY|alibaba-inc|tbsite|gh-proxy' \
+            --exclude-dir=.git --exclude=.dockerignore --exclude=ci.yml .
+
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/actionlint.tgz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          tar xzf /tmp/actionlint.tgz -C /tmp actionlint
+          # Emit ::error annotations so failures are visible in the checks API.
+          # shellcheck disable=SC2016  # $err is a Go template variable, not shell
+          /tmp/actionlint -format '{{range $err := .}}::error file={{$err.Filepath}}::{{println $err.Message}}{{end}}'
+
+  build:
+    name: build ${{ matrix.component }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [kvcs-efc, kvcs-master, kvcs-node-manager, kvcs-sdk-client]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build image (amd64, no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/${{ matrix.component }}
+          platforms: linux/amd64
+          load: true
+          tags: kvcs-${{ matrix.component }}:ci
+          build-args: |
+            KVCS_VERSION=0.8.0
+          cache-from: type=gha,scope=ci-${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=ci-${{ matrix.component }}
+          provenance: false
+
+      - name: Smoke test
+        run: |
+          img="kvcs-${{ matrix.component }}:ci"
+          case "${{ matrix.component }}" in
+            kvcs-efc)
+              docker run --rm --entrypoint /usr/bin/kvcs_cli "$img" -V | grep -q '^v' ;;
+            kvcs-sdk-client)
+              docker run --rm --entrypoint /usr/bin/kvcs_cli "$img" -V | grep -q '^v'
+              docker run --rm --entrypoint python3 "$img" -c 'import kvcs' ;;
+            kvcs-master)
+              timeout 10 docker run --rm "$img" 2>&1 | grep -q 'config loaded' ;;
+            kvcs-node-manager)
+              timeout 10 docker run --rm "$img" 2>&1 | grep -q 'starting' ;;
+          esac
