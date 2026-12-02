@@ -28,7 +28,7 @@ jobs:
       - name: Secret and internal endpoint scan
         run: |
           ! grep -rniE 'id_rsa|BEGIN.{0,20}PRIVATE KEY|alibaba-inc|tbsite|gh-proxy' \
-            --exclude-dir=.git .
+            --exclude-dir=.git --exclude=.dockerignore --exclude=ci.yml .
 
       - name: actionlint
         run: |
