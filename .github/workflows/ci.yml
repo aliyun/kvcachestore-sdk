@@ -37,6 +37,7 @@ jobs:
             https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           tar xzf /tmp/actionlint.tgz -C /tmp actionlint
           # Emit ::error annotations so failures are visible in the checks API.
+          # shellcheck disable=SC2016  # $err is a Go template variable, not shell
           /tmp/actionlint -format '{{range $err := .}}::error file={{$err.Filepath}}::{{println $err.Message}}{{end}}'
 
   build:
@@ -65,7 +66,7 @@ jobs:
       - name: Smoke test
         run: |
           img="kvcs-${{ matrix.component }}:ci"
-          case '${{ matrix.component }}' in
+          case "${{ matrix.component }}" in
             kvcs-efc)
               docker run --rm --entrypoint /usr/bin/kvcs_cli "$img" -V | grep -q '^v' ;;
             kvcs-sdk-client)
