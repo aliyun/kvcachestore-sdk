@@ -36,7 +36,8 @@ jobs:
           curl -fsSL --retry 5 --retry-delay 3 -o /tmp/actionlint.tgz \
             https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           tar xzf /tmp/actionlint.tgz -C /tmp actionlint
-          /tmp/actionlint -color
+          # Emit ::error annotations so failures are visible in the checks API.
+          /tmp/actionlint -format '{{range $err := .}}::error file={{$err.Filepath}}::{{println $err.Message}}{{end}}'
 
   build:
     name: build ${{ matrix.component }}
