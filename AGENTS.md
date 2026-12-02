@@ -17,7 +17,19 @@ All testing lives in `ci.yml`; `images.yml` is a pure artifact pipeline.
   optional — falls back to `VERSION`; `tag` input for test builds; `push-latest`
   adds `:latest`); the daily `mainline` rebuild discovered from the repo
   manifest; pipeline `build x8` (native runners, per-arch process smoke) ->
-  `manifest` merge -> optional Docker Hub sync (`vars.DOCKERHUB_ENABLED`).
+  `manifest` merge; image mirroring to external registries lives in
+  `image-sync.yml`.
+- `image-sync.yml` (workflow_run + dispatch): mirrors GHCR (canonical) to
+  external registries — Docker Hub `docker.io/aliyun-kvcs/<component>:<tag>`
+  today, ACR planned. Add/update only, never delete. Synced tags are the
+  public-safe subset (`x.y.z`, `latest`, `mainline`); test tags and per-arch
+  suffix tags never sync — only the merged multi-arch index. Runs after a
+  successful `docker-images` run on the default branch plus manual dispatch
+  (default branch only) for backfill; digest comparison makes reruns
+  idempotent, and per-tag failures are isolated so one bad tag does not
+  block the rest (`skopeo copy --all`; the job fails at the end). Enabled
+  via `vars.DOCKERHUB_ENABLED` plus
+  `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets.
 - The publish path carries no compose scenarios; the released combination is
   validated by ci.yml on the `VERSION` bump PR (see Versioning).
 - Planned: when the Helm chart lands in `helm/`, extend ci.yml with a

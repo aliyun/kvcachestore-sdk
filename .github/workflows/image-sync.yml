@@ -1,0 +1,98 @@
+# Mirror public multi-arch images from GHCR to external registries
+# (Docker Hub today; ACR planned). Design: see the root AGENTS.md.
+
+name: image-sync
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [docker-images]
+    types: [completed]
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: image-sync
+  cancel-in-progress: false
+
+env:
+  GHCR_NS: ghcr.io/${{ github.repository_owner }}/kvcs
+  DH_NS: docker.io/aliyun-kvcs
+  COMPONENTS: kvcs-efc kvcs-master kvcs-node-manager kvcs-sdk-client
+
+jobs:
+  sync:
+    name: mirror GHCR tags
+    runs-on: ubuntu-latest
+    # Only the default branch syncs: successful docker-images runs
+    # auto-trigger, and manual dispatch (backfill / drift repair) must be
+    # run from the default branch.
+    if: >-
+      vars.DOCKERHUB_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref_name == github.event.repository.default_branch ||
+       github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch)
+    steps:
+      - name: Install skopeo
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq skopeo
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | \
+            skopeo login ghcr.io -u '${{ github.actor }}' --password-stdin
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$DOCKERHUB_TOKEN" | \
+            skopeo login docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
+
+      # skopeo copy --all replicates the full multi-arch index including
+      # layers; digest comparison keeps reruns idempotent. Per-tag failures
+      # are isolated so one bad tag does not block the rest; the job fails
+      # at the end and a rerun retries only the drifted tags.
+      - name: Sync public tags
+        run: |
+          set -euo pipefail
+          FAILURES=0
+          for comp in $COMPONENTS; do
+            TAGS=$(skopeo list-tags "docker://$GHCR_NS/$comp" | python3 -c '
+              import json, re, sys
+              tags = json.load(sys.stdin).get("Tags", [])
+              pat = re.compile(r"^(latest|mainline|[0-9]+\.[0-9]+\.[0-9]+)$")
+              print(" ".join(t for t in tags if pat.match(t)))')
+            echo "$comp: candidate tags: ${TAGS:-<none>}"
+            for t in $TAGS; do
+              src=$(skopeo inspect --format '{{.Digest}}' "docker://$GHCR_NS/$comp:$t" 2>/dev/null || true)
+              dst=$(skopeo inspect --format '{{.Digest}}' "docker://$DH_NS/$comp:$t" 2>/dev/null || true)
+              if [ -z "$src" ]; then
+                echo "::error::cannot inspect $GHCR_NS/$comp:$t on the GHCR side; not treated as in sync"
+                FAILURES=$((FAILURES+1))
+                continue
+              fi
+              if [ "$src" != "$dst" ]; then
+                echo "sync $comp:$t ($dst -> $src)"
+                if ! skopeo copy --all --retry-times 3 \
+                    "docker://$GHCR_NS/$comp:$t" "docker://$DH_NS/$comp:$t"; then
+                  echo "::error::copy failed for $comp:$t; continuing with the remaining tags"
+                  FAILURES=$((FAILURES+1))
+                fi
+              else
+                echo "skip $comp:$t (in sync)"
+              fi
+            done
+          done
+          if [ "$FAILURES" -gt 0 ]; then
+            echo "::error::$FAILURES sync failure(s); rerun this workflow to retry"
+            exit 1
+          fi
