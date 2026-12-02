@@ -12,7 +12,7 @@ ARG BASE_IMAGE=ubuntu:24.04
 FROM ${BASE_IMAGE}
 
 ARG KVCS_VERSION=0.8.0
-ARG KVCS_REPO_URL=https://kvcachestore.oss-cn-hangzhou.aliyuncs.com
+ARG KVCS_REPO_URL=https://kvcachestore.oss-accelerate.aliyuncs.com
 ARG KVCS_GPG_KEY_URL=${KVCS_REPO_URL}/gpg/kvcachestore-release.asc
 
 RUN set -e; \
