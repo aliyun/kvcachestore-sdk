@@ -13,7 +13,7 @@ jobs:
     name: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Shell syntax
         run: |
@@ -46,7 +46,7 @@ jobs:
       matrix:
         component: [kvcs-efc, kvcs-master, kvcs-node-manager, kvcs-sdk-client]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Build image (amd64, no push)
         uses: docker/build-push-action@v6
