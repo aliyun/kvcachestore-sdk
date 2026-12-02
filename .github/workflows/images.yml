@@ -1,23 +1,5 @@
 # KVCacheStore container image build and distribution.
-#
-# All inputs come from the public signed OSS package repo (APT stable/main +
-# SDK tarball); no source checkout is required.
-# Publish targets:
-#   GHCR      ghcr.io/<owner>/kvcs/<component>:<tag>
-#   DockerHub docker.io/kvcs/<component>:<tag> (enable via
-#             vars.DOCKERHUB_ENABLED=true plus secrets.DOCKERHUB_USERNAME /
-#             DOCKERHUB_TOKEN)
-#
-# Triggers:
-#   workflow_dispatch — release: builds a pinned version, tags <version> and
-#     optionally latest (human-confirmed publishing).
-#   schedule — mainline: discovers the newest release in the signed repo
-#     manifest and rebuilds it under the rolling tag "mainline" (recipe
-#     changes and new package releases reach mainline without a manual
-#     dispatch).
-#
-# Multi-arch: each component x arch builds on a native runner, then
-# imagetools merges the per-arch tags into one multi-arch index.
+# Design: see AGENTS.md in this directory.
 
 name: docker-images
 
@@ -119,6 +101,24 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.component }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}-${{ matrix.arch }}
           provenance: false
+
+      # Process-level smoke on the native runner for this architecture
+      # (the compose scenarios run in ci.yml on amd64 only).
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          IMG="$GHCR_NS/${{ matrix.component }}:${{ steps.meta.outputs.tagbase }}-${{ matrix.arch }}"
+          case '${{ matrix.component }}' in
+            kvcs-efc)
+              docker run --rm --entrypoint /usr/bin/kvcs_cli "$IMG" -V | grep -q '^v' ;;
+            kvcs-sdk-client)
+              docker run --rm --entrypoint /usr/bin/kvcs_cli "$IMG" -V | grep -q '^v'
+              docker run --rm --entrypoint python3 "$IMG" -c 'import kvcs' ;;
+            kvcs-master)
+              timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'config loaded' ;;
+            kvcs-node-manager)
+              timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'starting' ;;
+          esac
 
   manifest:
     name: merge multi-arch tags
