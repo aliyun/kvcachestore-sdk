@@ -33,9 +33,10 @@ jobs:
       - name: actionlint
         run: |
           set -euo pipefail
-          bash <(curl -fsSL --retry 5 --retry-delay 3 \
-            https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) 1.7.12
-          ./actionlint -color
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/actionlint.tgz \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          tar xzf /tmp/actionlint.tgz -C /tmp actionlint
+          /tmp/actionlint -color
 
   build:
     name: build ${{ matrix.component }}
