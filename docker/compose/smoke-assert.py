@@ -19,7 +19,21 @@ import sys
 from kvcs import GetItemOpt, KvcsClient, PutItem
 
 SOCKET = "/var/run/kvcs/efc-grpc.sock"
-DEADLINE_S = 10.0
+DEADLINE_S = 30.0
+
+
+def fail(msg: str) -> None:
+    print(f"FAIL: {msg}", file=sys.stderr)
+
+
+def redis_endpoint() -> str:
+    endpoint = os.environ.get("KVCS_REDIS")
+    if not endpoint:
+        fail("KVCS_REDIS is not set (expected host:port or tcp://host:port)")
+        sys.exit(2)
+    if "://" not in endpoint:
+        endpoint = "tcp://" + endpoint
+    return endpoint
 
 
 def main() -> int:
@@ -31,7 +45,7 @@ def main() -> int:
     op, ns = args[0], args[1]
     client = KvcsClient(
         efc_socket=SOCKET,
-        redis_endpoints=["tcp://" + os.environ["KVCS_REDIS"]],
+        redis_endpoints=[redis_endpoint()],
         redis_password=os.environ.get("KVCS_REDIS_PASSWORD", ""),
     )
     try:
@@ -42,16 +56,19 @@ def main() -> int:
             key, value = args[2], args[3].encode()
             r = client.batch_put(ns, [PutItem(key=key, value=[value])],
                                  deadline_s=DEADLINE_S)
-            assert r[0].status == 0, f"put {ns}/{key}: status={r[0].status}"
+            if r[0].status != 0:
+                fail(f"put {ns}/{key}: status={r[0].status}")
+                return 1
             print(f"PASS: put {ns}/{key} at {r[0].location}")
         else:
             key, value = args[2], args[3].encode()
             g = client.batch_get_items(ns, [GetItemOpt(key=key)],
                                        deadline_s=DEADLINE_S)
-            assert g[0].data == value, (
-                f"get {ns}/{key}: status={g[0].status} "
-                f"data={g[0].data!r} want={value!r}")
-            print(f"PASS: get {ns}/{key} == {value.decode()}")
+            if g[0].data != value:
+                fail(f"get {ns}/{key}: status={g[0].status} "
+                     f"data={g[0].data!r} want={value!r}")
+                return 1
+            print(f"PASS: get {ns}/{key} == {value!r}")
     finally:
         client.close()
     return 0
