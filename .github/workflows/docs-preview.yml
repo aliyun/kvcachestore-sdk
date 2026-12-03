@@ -1,0 +1,52 @@
+name: docs preview
+
+on:
+  pull_request:
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs-preview.yml"
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - closed
+
+concurrency:
+  group: preview-${{ github.ref }}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  deploy-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Hugo
+        if: github.event.action != 'closed'
+        run: |
+          curl -fsSL https://github.com/gohugoio/hugo/releases/download/v0.140.0/hugo_extended_0.140.0_linux-amd64.tar.gz | tar -xz
+          sudo install -m 0755 hugo /usr/local/bin/hugo
+          hugo version
+
+      - name: Install Dart Sass
+        if: github.event.action != 'closed'
+        run: |
+          curl -fsSL https://github.com/sass/dart-sass/releases/download/1.108.2/dart-sass-1.108.2-linux-x64.tar.gz | tar -xz
+          sudo install -m 0755 dart-sass/sass /usr/local/bin/sass
+          sass --version
+
+      - name: Build docs
+        if: github.event.action != 'closed'
+        working-directory: docs
+        run: hugo --gc --minify --baseURL "/kvcachestore-sdk/pr-preview/pr-${{ github.event.number }}/"
+
+      - name: Deploy PR preview
+        uses: rossjrw/pr-preview-action@v1
+        with:
+          source-dir: docs/public
+          preview-branch: gh-pages
+          umbrella-dir: pr-preview
