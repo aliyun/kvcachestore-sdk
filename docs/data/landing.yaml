@@ -1,0 +1,17 @@
+hero:
+  enable: true
+  weight: 10
+  template: hero
+  title: "KVCacheStore SDK"
+  subtitle: "Documentation for the KVCacheStore SDK and Docker images."
+  ctaButton:
+    icon: rocket_launch
+    btnText: "Read the docs"
+    url: "/docs/"
+  info: "**Open Source** Apache-2.0."
+
+featureGrid:
+  enable: false
+
+imageCompare:
+  enable: false

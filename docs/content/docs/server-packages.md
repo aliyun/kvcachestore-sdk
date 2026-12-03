@@ -1,4 +1,11 @@
-# Server packages
+---
+title: "Server packages"
+description: "Install KVCacheStore server packages from the public package repository."
+icon: "inventory_2"
+weight: 100
+toc: true
+---
+
 
 KVCacheStore publishes DEB and RPM server packages to the public package repository at `https://kvcachestore.oss-accelerate.aliyuncs.com`.
 
@@ -79,5 +86,5 @@ dnf --showduplicates list kvcs-efc
 ## License
 
 The server packages are proprietary and are not covered by this repository's
-[Apache-2.0](../LICENSE) license; the repository license applies only to its
+[Apache-2.0](https://github.com/aliyun/kvcachestore-sdk/blob/main/LICENSE) license; the repository license applies only to its
 own packaging files and documentation.

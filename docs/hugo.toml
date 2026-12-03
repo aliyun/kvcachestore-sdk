@@ -1,0 +1,56 @@
+baseURL = "/"
+languageCode = "en-us"
+title = "KVCacheStore SDK"
+defaultContentLanguage = "en"
+
+[module]
+  [module.hugoVersion]
+    extended = true
+    min = "0.140.0"
+
+  [[module.imports]]
+    path = "github.com/colinwilson/lotusdocs"
+    disable = false
+
+  [[module.imports]]
+    path = "github.com/gohugoio/hugo-mod-bootstrap-scss/v5"
+    disable = false
+
+[markup]
+  defaultMarkdownHandler = "goldmark"
+
+  [markup.tableOfContents]
+    startLevel = 2
+    endLevel = 3
+
+  [markup.goldmark.renderer]
+    unsafe = true
+
+[params]
+  [params.docs]
+    title = "KVCacheStore SDK"
+    pathName = "docs"
+    darkMode = true
+    prism = true
+    prismTheme = "lotusdocs"
+    sidebarIcons = true
+    breadcrumbs = true
+    backToTop = true
+    toc = true
+    tocMobile = true
+    scrollSpy = true
+    descriptions = true
+    navDesc = true
+    listDescTrunc = 100
+
+  [params.social]
+
+[params.flexsearch]
+    enabled = true
+
+[menu]
+  [[menu.primary]]
+    name = "Docs"
+    url = "/docs/"
+    identifier = "docs"
+    weight = 10
