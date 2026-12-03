@@ -6,8 +6,8 @@ multi-arch (`amd64` / `arm64`), production-ready.
 
 ## How it works
 
-No local Dockerfile and no patching: upstream's `docker/mooncake.Dockerfile`
-pulls in the KVCS SDK itself through its `WITH_KVCS` build args
+No local Dockerfile: upstream's `docker/mooncake.Dockerfile` pulls in the KVCS
+SDK itself through its `WITH_KVCS` build args
 ([kvcache-ai/Mooncake#6077](https://github.com/kvcache-ai/Mooncake/pull/6077)).
 `build.sh` clones the pinned ref, passes
 
@@ -18,6 +18,11 @@ pulls in the KVCS SDK itself through its `WITH_KVCS` build args
 then checks that the image really contains
 `/opt/kvcs-sdk/lib/libkvcs.so.<VERSION>`. A ref without `WITH_KVCS` support
 fails fast instead of producing an SDK-less image.
+
+The SDK integration is untouched; the only local edits are build-context
+hygiene: `.git` is excluded from the context (its clone-specific metadata
+would defeat layer caching) and submodules are prepared on the host instead of
+inside the build.
 
 ## Build
 
