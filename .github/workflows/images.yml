@@ -28,7 +28,6 @@ permissions:
 
 env:
   GHCR_NS: ghcr.io/${{ github.repository_owner }}/kvcs
-  DH_NS: docker.io/kvcs
   COMPONENTS: kvcs-efc kvcs-master kvcs-node-manager kvcs-sdk-client
   KVCS_REPO_URL: https://kvcachestore.oss-cn-hangzhou.aliyuncs.com
 
@@ -184,38 +183,5 @@ jobs:
               docker buildx imagetools create \
                 -t "$GHCR_NS/$comp:$t" \
                 "$GHCR_NS/$comp:$TAG_BASE-amd64" "$GHCR_NS/$comp:$TAG_BASE-arm64"
-            done
-          done
-
-  dockerhub:
-    name: sync to Docker Hub (kvcs namespace)
-    needs: manifest
-    # Runs for every trigger (release dispatch and mainline schedule) so both
-    # version tags and rolling tags stay in sync automatically.
-    if: vars.DOCKERHUB_ENABLED == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Install skopeo
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq skopeo
-
-      - name: Log in to Docker Hub
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$DOCKERHUB_TOKEN" | \
-            skopeo login docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
-
-      # imagetools create cannot move layers across registries; skopeo copy
-      # --all replicates the full multi-arch image (layers included).
-      - name: Sync tags from GHCR
-        run: |
-          set -euo pipefail
-          IFS=',' read -ra TAGS <<< '${{ needs.manifest.outputs.tags }}'
-          for comp in $COMPONENTS; do
-            for t in "${TAGS[@]}"; do
-              skopeo copy --all --retry-times 3 \
-                "docker://$GHCR_NS/$comp:$t" "docker://$DH_NS/$comp:$t"
             done
           done
