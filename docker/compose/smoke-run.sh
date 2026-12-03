@@ -56,10 +56,15 @@ echo "=== [4/4] reverse: write via efc-2/efc-3, read via efc-1 ==="
 "${DC[@]}" run --rm client bash -c '
   set -euo pipefail
   R="--redis redis:6379 --redis-password kvcs123"
-  G2=$(kvcs_cli get $R --key cross-node-smoke-2 2>/dev/null)
-  [ "$G2" = "written-on-efc-2" ] || { echo "FAIL: efc-1 read of efc-2 write: got=$G2"; exit 1; }
-  G3=$(kvcs_cli get $R --key cross-node-smoke-3 2>/dev/null)
-  [ "$G3" = "written-on-efc-3" ] || { echo "FAIL: efc-1 read of efc-3 write: got=$G3"; exit 1; }
+  E=$(mktemp)
+  if ! G2=$(kvcs_cli get $R --key cross-node-smoke-2 2>"$E"); then
+    echo "FAIL: efc-1 read of efc-2 write: $(cat "$E")"; exit 1
+  fi
+  [ "$G2" = "written-on-efc-2" ] || { echo "FAIL: efc-1 read of efc-2 write: got=$G2 $(cat "$E")"; exit 1; }
+  if ! G3=$(kvcs_cli get $R --key cross-node-smoke-3 2>"$E"); then
+    echo "FAIL: efc-1 read of efc-3 write: $(cat "$E")"; exit 1
+  fi
+  [ "$G3" = "written-on-efc-3" ] || { echo "FAIL: efc-1 read of efc-3 write: got=$G3 $(cat "$E")"; exit 1; }
   echo "PASS: efc-1 read the keys written on efc-2 and efc-3"
 '
 

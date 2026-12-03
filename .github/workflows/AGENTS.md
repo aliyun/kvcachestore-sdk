@@ -11,9 +11,10 @@ Keep cross-file design here, not in YAML comments.
 - `tests` (one job per compose scenario): downloads the image artifacts,
   `docker load`s them, then runs the scenario
 - Scenario protocol: if `<scenario-base>-run.sh` exists next to the compose
-  file, the runner orchestrates the assertions (it starts the long-running
-  stack with `up -d --wait`, then starts short-lived assertion containers in
-  order via `compose run`); otherwise the compose file is self-contained and
+  file, the runner orchestrates the assertions (CI invokes it with the
+  scenario path; it starts the long-running stack with `up -d --wait`, then
+  starts short-lived assertion containers in order via `compose run`);
+  otherwise the compose file is self-contained and
   `up --exit-code-from client` decides
 - Scenarios are discovered from `docker/compose/*.yaml`: adding a file there
   adds a test job automatically

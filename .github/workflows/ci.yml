@@ -126,9 +126,6 @@ jobs:
             docker load -i "$f"
           done
 
-      # Scenario protocol: if <scenario-base>-run.sh exists next to the
-      # compose file, it orchestrates the assertions; otherwise the compose
-      # file is self-contained and up --exit-code-from client decides.
       - name: Run scenario
         run: |
           set -euo pipefail
@@ -139,7 +136,7 @@ jobs:
           export KVCS_SDK_CLIENT_IMAGE=kvcs-sdk-client:ci
           R="${S%.yaml}-run.sh"
           if [ -f "$R" ]; then
-            bash "$R"
+            bash "$R" "$S"
           else
             docker compose -f "$S" up \
               --abort-on-container-exit --exit-code-from client

@@ -8,8 +8,7 @@
 #   KVCS_SDK_CLIENT_IMAGE. Per-arch tags test one architecture; multi-arch tags
 # also work.
 #
-# Run: docker compose -f docker/compose/smoke.yaml up \
-#        --abort-on-container-exit --exit-code-from client
+# Run: bash docker/compose/smoke-run.sh
 
 x-efc-healthcheck: &efc-healthcheck
   test: ["CMD-SHELL", "test -S /var/run/kvcs/efc-grpc.sock && bash -c \"echo > /dev/tcp/$$(hostname -i)/22101\" || exit 1"]
@@ -138,12 +137,14 @@ services:
     command:
       - bash
       - -c
-      - >-
-        GOT=$$(kvcs_cli get --redis "$$KVCS_REDIS" --redis-password "$$KVCS_REDIS_PASSWORD"
-        --key cross-node-smoke 2>/dev/null) &&
-        [ "$$GOT" = "written-on-efc-1" ] &&
-        echo "PASS: efc-2 read the key written on efc-1" ||
-        { echo "FAIL: efc-2 cross-node get: got='$$GOT'"; exit 1; }
+      - |
+        E=$$(mktemp)
+        if ! GOT=$$(kvcs_cli get --redis "$$KVCS_REDIS" --redis-password "$$KVCS_REDIS_PASSWORD" --key cross-node-smoke 2>"$$E"); then
+          echo "FAIL: efc-2 get: $$(cat "$$E")"
+          exit 1
+        fi
+        [ "$$GOT" = "written-on-efc-1" ] || { echo "FAIL: efc-2 read: got='$$GOT' $$(cat "$$E")"; exit 1; }
+        echo "PASS: efc-2 read the key written on efc-1"
     depends_on:
       kvcs-efc-2:
         condition: service_healthy
@@ -159,12 +160,14 @@ services:
     command:
       - bash
       - -c
-      - >-
-        GOT=$$(kvcs_cli get --redis "$$KVCS_REDIS" --redis-password "$$KVCS_REDIS_PASSWORD"
-        --key cross-node-smoke 2>/dev/null) &&
-        [ "$$GOT" = "written-on-efc-1" ] &&
-        echo "PASS: efc-3 read the key written on efc-1" ||
-        { echo "FAIL: efc-3 cross-node get: got='$$GOT'"; exit 1; }
+      - |
+        E=$$(mktemp)
+        if ! GOT=$$(kvcs_cli get --redis "$$KVCS_REDIS" --redis-password "$$KVCS_REDIS_PASSWORD" --key cross-node-smoke 2>"$$E"); then
+          echo "FAIL: efc-3 get: $$(cat "$$E")"
+          exit 1
+        fi
+        [ "$$GOT" = "written-on-efc-1" ] || { echo "FAIL: efc-3 read: got='$$GOT' $$(cat "$$E")"; exit 1; }
+        echo "PASS: efc-3 read the key written on efc-1"
     depends_on:
       kvcs-efc-3:
         condition: service_healthy
