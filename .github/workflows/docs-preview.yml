@@ -43,6 +43,20 @@ jobs:
       - name: Build docs
         if: github.event.action != 'closed'
         working-directory: docs
+        run: hugo --gc --minify --baseURL "/"
+
+      - name: Lint docs links
+        if: github.event.action != 'closed'
+        working-directory: docs
+        run: |
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/htmltest.tgz \
+            https://github.com/wjdp/htmltest/releases/download/v0.17.0/htmltest_0.17.0_linux_amd64.tar.gz
+          tar xzf /tmp/htmltest.tgz -C /tmp htmltest
+          /tmp/htmltest
+
+      - name: Build docs for preview
+        if: github.event.action != 'closed'
+        working-directory: docs
         run: hugo --gc --minify --baseURL "/kvcachestore-sdk/pr-preview/pr-${{ github.event.number }}/"
 
       - name: Deploy PR preview
