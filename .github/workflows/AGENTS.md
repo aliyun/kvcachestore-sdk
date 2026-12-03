@@ -9,8 +9,12 @@ Keep cross-file design here, not in YAML comments.
 - `build` (one job per component): builds amd64 with GHA cache and exports
   `docker save | gzip` to a per-component artifact (`image-<component>`)
 - `tests` (one job per compose scenario): downloads the image artifacts,
-  `docker load`s them, then runs
-  `docker compose -f <scenario> up --exit-code-from client`
+  `docker load`s them, then runs the scenario
+- Scenario protocol: if `<scenario-base>-run.sh` exists next to the compose
+  file, the runner orchestrates the assertions (it starts the long-running
+  stack with `up -d --wait`, then starts short-lived assertion containers in
+  order via `compose run`); otherwise the compose file is self-contained and
+  `up --exit-code-from client` decides
 - Scenarios are discovered from `docker/compose/*.yaml`: adding a file there
   adds a test job automatically
 - Image transfer uses artifacts, never registry tags: PRs do not write to

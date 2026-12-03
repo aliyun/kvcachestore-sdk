@@ -123,6 +123,55 @@ services:
       kvcs-efc-3:
         condition: service_healthy
 
+  # Cross-node clients: started on demand (profiles) by smoke-run.sh. Each
+  # mounts its own EFC's socket and /dev/shm (the SDK uses a fixed /dev/shm
+  # path, so one container can attach to exactly one EFC). They can read and
+  # write; the smoke asserts a key written via efc-1 is readable through
+  # efc-2/efc-3 (master routing plus remote fetch).
+  client-2:
+    image: ${KVCS_SDK_CLIENT_IMAGE:-ghcr.io/aliyun/kvcs/kvcs-sdk-client:mainline}
+    profiles: ["cross-node"]
+    shm_size: 1g
+    environment: &client-env
+      KVCS_REDIS: redis:6379
+      KVCS_REDIS_PASSWORD: kvcs123
+    command:
+      - bash
+      - -c
+      - >-
+        GOT=$$(kvcs_cli get --redis "$$KVCS_REDIS" --redis-password "$$KVCS_REDIS_PASSWORD"
+        --key cross-node-smoke 2>/dev/null) &&
+        [ "$$GOT" = "written-on-efc-1" ] &&
+        echo "PASS: efc-2 read the key written on efc-1" ||
+        { echo "FAIL: efc-2 cross-node get: got='$$GOT'"; exit 1; }
+    depends_on:
+      kvcs-efc-2:
+        condition: service_healthy
+    volumes:
+      - efc-sock-2:/var/run/kvcs
+      - efc-shm-2:/dev/shm
+
+  client-3:
+    image: ${KVCS_SDK_CLIENT_IMAGE:-ghcr.io/aliyun/kvcs/kvcs-sdk-client:mainline}
+    profiles: ["cross-node"]
+    shm_size: 1g
+    environment: *client-env
+    command:
+      - bash
+      - -c
+      - >-
+        GOT=$$(kvcs_cli get --redis "$$KVCS_REDIS" --redis-password "$$KVCS_REDIS_PASSWORD"
+        --key cross-node-smoke 2>/dev/null) &&
+        [ "$$GOT" = "written-on-efc-1" ] &&
+        echo "PASS: efc-3 read the key written on efc-1" ||
+        { echo "FAIL: efc-3 cross-node get: got='$$GOT'"; exit 1; }
+    depends_on:
+      kvcs-efc-3:
+        condition: service_healthy
+    volumes:
+      - efc-sock-3:/var/run/kvcs
+      - efc-shm-3:/dev/shm
+
   client:
     image: ${KVCS_SDK_CLIENT_IMAGE:-ghcr.io/aliyun/kvcs/kvcs-sdk-client:mainline}
     shm_size: 1g
