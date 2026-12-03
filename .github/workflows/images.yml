@@ -32,109 +32,15 @@ env:
   KVCS_REPO_URL: https://kvcachestore.oss-cn-hangzhou.aliyuncs.com
 
 jobs:
-  build:
-    name: build ${{ matrix.component }} (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [kvcs-efc, kvcs-master, kvcs-node-manager, kvcs-sdk-client]
-        arch: [amd64, arm64]
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Resolve version and tag base
-        id: meta
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            V='${{ inputs.version }}'
-            [ -n "$V" ] || V=$(tr -d '[:space:]' < VERSION)
-            TAG_BASE='${{ inputs.tag }}'
-            [ -n "$TAG_BASE" ] || TAG_BASE="$V"
-          else
-            V=$(curl -fsSL "$KVCS_REPO_URL/repo/manifest.json" | python3 -c '
-              import json, re, sys
-              pkgs = json.load(sys.stdin)["packages"]
-              vs = {p["version"] for p in pkgs
-                    if p["name"] == "kvcs-efc" and p["format"] == "deb"
-                    and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", p["version"])}
-              print(max(vs, key=lambda s: tuple(map(int, s.split(".")))))')
-            TAG_BASE='mainline'
-          fi
-          case "$V" in
-            ''|*[!0-9a-zA-Z._~-]*) echo "ERROR: bad version: $V" >&2; exit 2 ;;
-          esac
-          case "$TAG_BASE" in
-            ''|*[!0-9a-zA-Z._~-]*) echo "ERROR: bad tag: $TAG_BASE" >&2; exit 2 ;;
-          esac
-          {
-            echo "version=$V"
-            echo "tagbase=$TAG_BASE"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: docker/${{ matrix.component }}
-          platforms: linux/${{ matrix.arch }}
-          push: true
-          tags: ${{ env.GHCR_NS }}/${{ matrix.component }}:${{ steps.meta.outputs.tagbase }}-${{ matrix.arch }}
-          build-args: |
-            KVCS_VERSION=${{ steps.meta.outputs.version }}
-          cache-from: type=gha,scope=${{ matrix.component }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.component }}-${{ matrix.arch }}
-          provenance: false
-
-      # Process-level smoke on the native runner for this architecture
-      # (the compose scenarios run in ci.yml on amd64 only).
-      - name: Smoke test
-        run: |
-          set -euo pipefail
-          IMG="$GHCR_NS/${{ matrix.component }}:${{ steps.meta.outputs.tagbase }}-${{ matrix.arch }}"
-          case '${{ matrix.component }}' in
-            kvcs-efc)
-              docker run --rm --entrypoint /usr/bin/kvcs_cli "$IMG" -V | grep -q '^v' ;;
-            kvcs-sdk-client)
-              docker run --rm --entrypoint /usr/bin/kvcs_cli "$IMG" -V | grep -q '^v'
-              docker run --rm --entrypoint python3 "$IMG" -c 'import kvcs' ;;
-            kvcs-master)
-              timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'config loaded' ;;
-            kvcs-node-manager)
-              timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'starting' ;;
-          esac
-
-  manifest:
-    name: merge multi-arch tags
-    needs: build
+  meta:
+    name: resolve version and tags
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      tagbase: ${{ steps.meta.outputs.tagbase }}
       tags: ${{ steps.meta.outputs.tags }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Resolve version and tag set
         id: meta
@@ -173,30 +79,106 @@ jobs:
             echo "tags=$(IFS=,; echo "${TAGS[*]}")"
           } >> "$GITHUB_OUTPUT"
 
+  build:
+    name: build ${{ matrix.component }} (${{ matrix.arch }})
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [kvcs-efc, kvcs-master, kvcs-node-manager, kvcs-sdk-client]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/${{ matrix.component }}
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          tags: ${{ env.GHCR_NS }}/${{ matrix.component }}:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
+          build-args: |
+            KVCS_VERSION=${{ needs.meta.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.component }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}-${{ matrix.arch }}
+          provenance: false
+
+      # Process-level smoke on the native runner for this architecture
+      # (the compose scenarios run in ci.yml on amd64 only).
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          IMG="$GHCR_NS/${{ matrix.component }}:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}"
+          case '${{ matrix.component }}' in
+            kvcs-efc)
+              docker run --rm --entrypoint /usr/bin/kvcs_cli "$IMG" -V | grep -q '^v' ;;
+            kvcs-sdk-client)
+              docker run --rm --entrypoint /usr/bin/kvcs_cli "$IMG" -V | grep -q '^v'
+              docker run --rm --entrypoint python3 "$IMG" -c 'import kvcs' ;;
+            kvcs-master)
+              timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'config loaded' ;;
+            kvcs-node-manager)
+              timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'starting' ;;
+          esac
+
+  manifest:
+    name: merge multi-arch tags
+    needs: [build, meta]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Merge per-arch images
         run: |
           set -euo pipefail
-          TAG_BASE='${{ steps.meta.outputs.tagbase }}'
-          IFS=',' read -ra TAGS <<< '${{ steps.meta.outputs.tags }}'
+          TAG_BASE='${{ needs.meta.outputs.tagbase }}'
+          IFS=',' read -ra TAGS <<< '${{ needs.meta.outputs.tags }}'
           for comp in $COMPONENTS; do
             for t in "${TAGS[@]}"; do
               docker buildx imagetools create \
                 -t "$GHCR_NS/$comp:$t" \
-                "$GHCR_NS/$comp:$TAG_BASE-amd64" "$GHCR_NS/$comp:$TAG_BASE-arm64"
+                "$GHCR_NS/$comp:$TAG_BASE-amd64" \
+                "$GHCR_NS/$comp:$TAG_BASE-arm64"
             done
           done
 
   mooncake:
-    name: build mooncake (KVCS adapter)
-    runs-on: ubuntu-latest
+    name: build mooncake (${{ matrix.arch }})
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
-
-      - name: Resolve version
-        id: meta
-        run: |
-          V=$(tr -d '[:space:]' < VERSION)
-          echo "version=$V" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -206,17 +188,52 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build mooncake with KVCS SDK
+        env:
+          IMAGE_NAME: ${{ env.GHCR_NS }}/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
+          KVCS_VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
-          IMAGE="ghcr.io/${{ github.repository_owner }}/kvcs/mooncake"
-          TAG="${{ steps.meta.outputs.version }}"
           bash docker/mooncake/build.sh
-          docker tag mooncake-kvcs "${IMAGE}:${TAG}"
-          docker push "${IMAGE}:${TAG}"
+
+      - name: Push mooncake image
+        run: |
+          set -euo pipefail
+          docker push "$GHCR_NS/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}"
 
       - name: Smoke test
         run: |
           set -euo pipefail
-          IMAGE="ghcr.io/${{ github.repository_owner }}/kvcs/mooncake"
-          TAG="${{ steps.meta.outputs.version }}"
-          docker run --rm --entrypoint python3 "${IMAGE}:${TAG}"             -c 'from mooncake.store import MooncakeDistributedStore'
+          IMG="$GHCR_NS/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}"
+          docker run --rm --entrypoint bash "$IMG" -c '
+            set -euo pipefail
+            if ldd /usr/local/lib/libkvcs.so | grep -q "not found"; then
+              echo "ERROR: libkvcs.so has unresolved dependencies" >&2
+              exit 1
+            fi
+            python3 -c "from mooncake.store import MooncakeDistributedStore"
+            mooncake_client --help >/dev/null
+          '
+
+  mooncake-manifest:
+    name: merge mooncake multi-arch tags
+    needs: [mooncake, meta]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge mooncake images
+        run: |
+          set -euo pipefail
+          TAG_BASE='${{ needs.meta.outputs.tagbase }}'
+          IFS=',' read -ra TAGS <<< '${{ needs.meta.outputs.tags }}'
+          for t in "${TAGS[@]}"; do
+            docker buildx imagetools create \
+              -t "$GHCR_NS/mooncake:$t" \
+              "$GHCR_NS/mooncake:$TAG_BASE-amd64" \
+              "$GHCR_NS/mooncake:$TAG_BASE-arm64"
+          done
