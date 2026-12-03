@@ -84,9 +84,9 @@ jobs:
         arch: [amd64, arm64]
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: [self-hosted, Linux, X64]
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: [self-hosted, Linux, ARM64]
     steps:
       - uses: actions/checkout@v5
 
@@ -101,6 +101,7 @@ jobs:
         env:
           IMAGE_NAME: ${{ env.GHCR_NS }}/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
           KVCS_VERSION: ${{ needs.meta.outputs.version }}
+          BUILD_JOBS: 16
         run: |
           set -euo pipefail
           bash docker/mooncake/build.sh
