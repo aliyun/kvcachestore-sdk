@@ -24,6 +24,12 @@ All testing lives in `ci.yml`; `images.yml` is a pure artifact pipeline.
 - Planned: when the Helm chart lands in `helm/`, extend ci.yml with a
   kind-based job and add a `chart-release` job to images.yml.
 
+## Documentation Layout
+
+- User-facing documentation lives in `docs/`.
+- Design and architecture specs live in `specs/`.
+- Keep documentation and specs colocated with this repository unless a separate site or repo is explicitly required.
+
 ## Versioning
 
 - `VERSION` is the single source of the base package version: PR CI builds from it,
