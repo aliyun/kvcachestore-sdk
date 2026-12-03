@@ -1,20 +1,21 @@
 #!/bin/bash
-# Build Mooncake with KVCS SDK using upstream's original Dockerfile.
+# Build Mooncake with the KVCS SDK using upstream's own Dockerfile.
 #
-# No Dockerfile copy — clones kvcache-ai/Mooncake, downloads and verifies the
-# SDK, patches upstream's Dockerfile, and builds with upstream's own build.
+# Upstream (kvcache-ai/Mooncake#6077) handles the SDK behind WITH_KVCS build
+# args. This script only clones the pinned ref, passes the args and verifies
+# the SDK actually ended up in the image.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-MOONCAKE_REF="${MOONCAKE_REF:-v0.3.14}"
+MOONCAKE_REPO="${MOONCAKE_REPO:-https://github.com/kvcache-ai/Mooncake.git}"
+MOONCAKE_REF="${MOONCAKE_REF:-refs/pull/6077/head}"
 KVCS_VERSION="${KVCS_VERSION:-$(tr -d '[:space:]' < "${REPO_ROOT}/VERSION")}"
 IMAGE_NAME="${IMAGE_NAME:-mooncake-kvcs}"
 BUILD_JOBS="${BUILD_JOBS:-$(python3 -c 'import os; print(os.cpu_count() or 2)')}"
 KVCS_REPO_URL="https://kvcachestore.oss-accelerate.aliyuncs.com"
-MOONCAKE_REPO="https://github.com/kvcache-ai/Mooncake.git"
 
 case "$MOONCAKE_REF" in
   ''|*[!0-9a-zA-Z._/+~-]*)
@@ -25,6 +26,13 @@ esac
 case "$KVCS_VERSION" in
   ''|*[!0-9a-zA-Z._~-]*)
     echo "ERROR: invalid KVCS_VERSION: ${KVCS_VERSION}" >&2
+    exit 2
+    ;;
+esac
+case "$MOONCAKE_REPO" in
+  https://*|http://*|git@*|/*) ;;
+  *)
+    echo "ERROR: invalid MOONCAKE_REPO: ${MOONCAKE_REPO}" >&2
     exit 2
     ;;
 esac
@@ -50,12 +58,12 @@ case "${KVCS_VERSION}:${arch}" in
     fi
     ;;
 esac
+KVCS_SDK_URL="${KVCS_REPO_URL}/sdk/kvcs-sdk-${KVCS_VERSION}-${sdk_tag}.tar.gz"
 
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/mooncake-build.XXXXXX")"
-SDK_TARBALL="${WORKDIR}/kvcs-sdk.tar.gz"
 trap 'rm -rf "$WORKDIR"' EXIT
 
-echo ">> Cloning Mooncake (${MOONCAKE_REF})..."
+echo ">> Cloning Mooncake ${MOONCAKE_REF} from ${MOONCAKE_REPO}..."
 git init --quiet "${WORKDIR}/mooncake"
 git -C "${WORKDIR}/mooncake" remote add origin "${MOONCAKE_REPO}"
 git -C "${WORKDIR}/mooncake" fetch --depth 1 origin "${MOONCAKE_REF}"
@@ -63,33 +71,9 @@ git -C "${WORKDIR}/mooncake" checkout FETCH_HEAD
 cd "${WORKDIR}/mooncake"
 git submodule update --init --recursive
 
-echo ">> Downloading KVCS SDK ${KVCS_VERSION} (${arch})..."
-mkdir -p kvcs-sdk
-curl -fsSL --retry 5 --retry-delay 3 \
-  "${KVCS_REPO_URL}/sdk/kvcs-sdk-${KVCS_VERSION}-${sdk_tag}.tar.gz" \
-  -o "${SDK_TARBALL}"
-
-actual_sha256="$(python3 - "${SDK_TARBALL}" <<'PY'
-import hashlib
-import sys
-
-h = hashlib.sha256()
-with open(sys.argv[1], "rb") as f:
-    for chunk in iter(lambda: f.read(1024 * 1024), b""):
-        h.update(chunk)
-print(h.hexdigest())
-PY
-)"
-if [ "$actual_sha256" != "$KVCS_SDK_SHA256" ]; then
-  echo "ERROR: KVCS SDK checksum mismatch" >&2
-  echo "expected: ${KVCS_SDK_SHA256}" >&2
-  echo "actual:   ${actual_sha256}" >&2
-  exit 1
-fi
-
-tar xzf "${SDK_TARBALL}" -C kvcs-sdk
-mv "kvcs-sdk/kvcs-sdk-${KVCS_VERSION}" kvcs-sdk/sdk
-
+# .git carries clone-specific metadata (index stat data), so shipping it in the
+# build context defeats layer caching; prepare submodules here and keep
+# dependencies.sh from re-cloning them inside the build.
 python3 - <<'PY'
 from pathlib import Path
 
@@ -127,49 +111,10 @@ if old not in text:
 path.write_text(text.replace(old, new, 1))
 PY
 
-python3 - <<'PY'
-from pathlib import Path
-
-path = Path("docker/mooncake.Dockerfile")
-lines = path.read_text().splitlines()
-
-if not any(line.startswith("RUN bash dependencies.sh") for line in lines):
-    raise SystemExit("upstream Dockerfile structure changed: dependencies.sh not found")
-
-if not any(line.startswith("FROM ") and line.endswith(" AS runtime") for line in lines):
-    raise SystemExit("upstream Dockerfile structure changed: runtime stage not found")
-
-patched = []
-runtime_seen = False
-for line in lines:
-    patched.append(line)
-    if line.startswith("RUN bash dependencies.sh"):
-        patched.append("ENV PKG_CONFIG_PATH=/workspace/kvcs-sdk/sdk/C")
-        patched.append("ENV LD_LIBRARY_PATH=/workspace/kvcs-sdk/sdk/lib")
-    if line.startswith("FROM ") and line.endswith(" AS runtime"):
-        runtime_seen = True
-        patched.extend([
-            "COPY --from=builder /workspace/kvcs-sdk/sdk/lib /usr/local/lib",
-            "ENV LD_LIBRARY_PATH=/usr/local/lib",
-        ])
-
-if not runtime_seen:
-    raise SystemExit("upstream Dockerfile runtime stage not found")
-
-path.write_text("\n".join(patched) + "\n")
-PY
-
-if ! grep -q 'PKG_CONFIG_PATH=/workspace/kvcs-sdk/sdk/C' docker/mooncake.Dockerfile; then
-  echo "ERROR: PKG_CONFIG_PATH injection failed" >&2
-  exit 1
-fi
-if ! grep -q 'LD_LIBRARY_PATH=/workspace/kvcs-sdk/sdk/lib' docker/mooncake.Dockerfile; then
-  echo "ERROR: builder SDK library path injection failed" >&2
-  exit 1
-fi
-if ! grep -q 'COPY --from=builder /workspace/kvcs-sdk/sdk/lib /usr/local/lib' docker/mooncake.Dockerfile; then
-  echo "ERROR: runtime SDK library injection failed" >&2
-  exit 1
+if ! grep -qE '^ARG[[:space:]]+WITH_KVCS([[:space:]]|=|$)' docker/mooncake.Dockerfile; then
+  echo "ERROR: ${MOONCAKE_REF} has no WITH_KVCS support;" \
+       "pin a ref containing kvcache-ai/Mooncake#6077" >&2
+  exit 2
 fi
 
 if [ "${MOONCAKE_DRY_RUN:-0}" = "1" ]; then
@@ -177,18 +122,25 @@ if [ "${MOONCAKE_DRY_RUN:-0}" = "1" ]; then
   exit 0
 fi
 
-echo ">> Building with upstream Dockerfile (full CUDA, jobs=${BUILD_JOBS})..."
+echo ">> Building with upstream Dockerfile (jobs=${BUILD_JOBS})..."
 BUILDKIT_CACHE_DIR="${BUILDKIT_CACHE_DIR:-/data/buildx-cache/mooncake-${cache_arch}}"
 mkdir -p "$BUILDKIT_CACHE_DIR"
 CACHE_ARGS=(
   --cache-from "type=local,src=${BUILDKIT_CACHE_DIR}"
   --cache-to "type=local,dest=${BUILDKIT_CACHE_DIR},mode=max"
 )
+BUILD_ARGS=(
+  --build-arg "BUILD_JOBS=${BUILD_JOBS}"
+  --build-arg "WITH_KVCS=1"
+  --build-arg "KVCS_SDK_VERSION=${KVCS_VERSION}"
+  --build-arg "KVCS_SDK_URL=${KVCS_SDK_URL}"
+  --build-arg "KVCS_SDK_SHA256=${KVCS_SDK_SHA256}"
+)
 
 if docker buildx version >/dev/null 2>&1; then
   docker buildx build \
     -f docker/mooncake.Dockerfile \
-    --build-arg "BUILD_JOBS=${BUILD_JOBS}" \
+    "${BUILD_ARGS[@]}" \
     --load \
     ${CACHE_ARGS[@]+"${CACHE_ARGS[@]}"} \
     -t "${IMAGE_NAME}" \
@@ -196,9 +148,20 @@ if docker buildx version >/dev/null 2>&1; then
 else
   docker build \
     -f docker/mooncake.Dockerfile \
-    --build-arg "BUILD_JOBS=${BUILD_JOBS}" \
+    "${BUILD_ARGS[@]}" \
     -t "${IMAGE_NAME}" \
     .
+fi
+
+if [ "${SKIP_IMAGE_VERIFY:-0}" != "1" ]; then
+  echo ">> Verifying KVCS SDK ${KVCS_VERSION} in /opt/kvcs-sdk/lib..."
+  if ! docker run --rm --entrypoint bash "${IMAGE_NAME}" \
+      -c "ls '/opt/kvcs-sdk/lib/libkvcs.so.${KVCS_VERSION}' >/dev/null 2>&1"; then
+    echo "ERROR: /opt/kvcs-sdk/lib/libkvcs.so.${KVCS_VERSION} missing from image;" \
+         "KVCS build args were likely not consumed" >&2
+    docker run --rm --entrypoint bash "${IMAGE_NAME}" -c "ls -l /opt/kvcs-sdk/lib" >&2 || true
+    exit 1
+  fi
 fi
 
 echo ">> Done: ${IMAGE_NAME}"

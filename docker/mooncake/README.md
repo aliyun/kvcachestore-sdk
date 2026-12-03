@@ -6,27 +6,41 @@ multi-arch (`amd64` / `arm64`), production-ready.
 
 ## How it works
 
-No Dockerfile copy. `build.sh`:
+No local Dockerfile: upstream's `docker/mooncake.Dockerfile` pulls in the KVCS
+SDK itself through its `WITH_KVCS` build args
+([kvcache-ai/Mooncake#6077](https://github.com/kvcache-ai/Mooncake/pull/6077)).
+`build.sh` clones the pinned ref, passes
 
-1. clones upstream Mooncake (`MOONCAKE_REF`, default `v0.3.14`),
-2. downloads the KVCS SDK and verifies its SHA-256,
-3. patches upstream's `docker/mooncake.Dockerfile`:
-   - injects `ENV PKG_CONFIG_PATH=/workspace/kvcs-sdk/sdk/C` in the builder stage,
-   - copies `libkvcs.so` into `/usr/local/lib` in the runtime stage,
-4. builds with upstream's own Dockerfile.
+- `WITH_KVCS=1`,
+- `KVCS_SDK_VERSION` and `KVCS_SDK_URL` (from `VERSION`),
+- `KVCS_SDK_SHA256`,
+
+then checks that the image really contains
+`/opt/kvcs-sdk/lib/libkvcs.so.<VERSION>`. A ref without `WITH_KVCS` support
+fails fast instead of producing an SDK-less image.
+
+The SDK integration is untouched; the only local edits are build-context
+hygiene: `.git` is excluded from the context (its clone-specific metadata
+would defeat layer caching) and submodules are prepared on the host instead of
+inside the build.
 
 ## Build
 
 ```bash
-# defaults: MOONCAKE_REF=v0.3.14, KVCS_VERSION=$(cat VERSION)
+# defaults: MOONCAKE_REF=refs/pull/6077/head, KVCS_VERSION=$(cat VERSION)
 bash docker/mooncake/build.sh
 
-# pin a specific Mooncake branch/tag/commit
-MOONCAKE_REF=main bash docker/mooncake/build.sh
-MOONCAKE_REF=7c22adb0d2c1616e3cfefb2dc6bf01c23c3df768 bash docker/mooncake/build.sh
+# pin another ref (branch/tag/commit), or test a fork
+MOONCAKE_REF=v0.3.15 bash docker/mooncake/build.sh
+MOONCAKE_REPO=https://github.com/<your-fork>/Mooncake.git MOONCAKE_REF=<sha> \
+  bash docker/mooncake/build.sh
 ```
 
+The default ref tracks the upstream PR so images can be built before it is
+merged; switch it to a tag or branch once #6077 lands.
+
 `KVCS_SDK_SHA256` is required when `KVCS_VERSION` is not `0.8.0`.
+Set `SKIP_IMAGE_VERIFY=1` to skip the in-image SDK check.
 
 ## What's in the image
 
@@ -35,7 +49,7 @@ MOONCAKE_REF=7c22adb0d2c1616e3cfefb2dc6bf01c23c3df768 bash docker/mooncake/build
 | `mooncake_master` | Metadata authority (RPC :50051, HTTP :8080, admin :9003) |
 | `mooncake_client` | Real client with KVCS low-level adapter |
 | Python bindings | `from mooncake.store import MooncakeDistributedStore` |
-| `libkvcs.so` | KVCS SDK runtime library in `/usr/local/lib` |
+| `libkvcs.so` | KVCS SDK runtime library in `/opt/kvcs-sdk/lib` |
 
 ## KVCS environment variables (runtime)
 
