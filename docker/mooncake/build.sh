@@ -90,7 +90,43 @@ fi
 tar xzf "${SDK_TARBALL}" -C kvcs-sdk
 mv "kvcs-sdk/kvcs-sdk-${KVCS_VERSION}" kvcs-sdk/sdk
 
-echo ">> Patching upstream Dockerfile..."
+python3 - <<'PY'
+from pathlib import Path
+
+path = Path(".dockerignore")
+lines = path.read_text().splitlines()
+for pattern in (".git", "**/.git"):
+    if pattern not in lines:
+        lines.append(pattern)
+path.write_text("\n".join(lines) + "\n")
+PY
+
+python3 - <<'PY'
+from pathlib import Path
+
+path = Path("dependencies.sh")
+text = path.read_text()
+old = """    echo "Initializing git submodules..."
+    git submodule sync --recursive
+    check_success "Failed to sync git submodules"
+    git submodule update --init --recursive
+    check_success "Failed to initialize git submodules"
+"""
+new = """    if [ -d extern/pybind11 ]; then
+        print_success "Git submodules already initialized"
+    else
+        echo "Initializing git submodules..."
+        git submodule sync --recursive
+        check_success "Failed to sync git submodules"
+        git submodule update --init --recursive
+        check_success "Failed to initialize git submodules"
+    fi
+"""
+if old not in text:
+    raise SystemExit("upstream dependencies.sh structure changed")
+path.write_text(text.replace(old, new, 1))
+PY
+
 python3 - <<'PY'
 from pathlib import Path
 
