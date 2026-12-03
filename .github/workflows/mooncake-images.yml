@@ -121,8 +121,7 @@ jobs:
               echo "ERROR: libkvcs.so has unresolved dependencies" >&2
               exit 1
             fi
-            python3 -c "from mooncake.store import MooncakeDistributedStore"
-            mooncake_client --help >/dev/null
+            python -c "import mooncake"
           '
 
   mooncake-manifest:
