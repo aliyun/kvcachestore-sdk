@@ -1,0 +1,155 @@
+# Full-stack smoke test: 3 EFC data-plane nodes (disk backend on loop devices)
+# with 3 node-managers, one kvcs-master and Redis, plus an SDK client that runs
+# kvcs-client-smoke (CLI + Python SDK put/get/delete over the shared UDS socket).
+# The client exits non-zero on failure; any unhealthy service fails startup.
+#
+# Images are injected via env; defaults point at the rolling mainline tag:
+#   KVCS_EFC_IMAGE / KVCS_MASTER_IMAGE / KVCS_NODE_MANAGER_IMAGE /
+#   KVCS_SDK_CLIENT_IMAGE. Per-arch tags test one architecture; multi-arch tags
+# also work.
+#
+# Run: docker compose -f docker/compose/smoke.yaml up \
+#        --abort-on-container-exit --exit-code-from client
+
+x-efc-healthcheck: &efc-healthcheck
+  test: ["CMD-SHELL", "test -S /var/run/kvcs/efc-grpc.sock && bash -c \"echo > /dev/tcp/$$(hostname -i)/22101\" || exit 1"]
+  interval: 3s
+  timeout: 3s
+  retries: 30
+  start_period: 10s
+
+x-nm-service: &nm-service
+  image: ${KVCS_NODE_MANAGER_IMAGE:-ghcr.io/aliyun/kvcs/kvcs-node-manager:mainline}
+  depends_on:
+    redis:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9192/readyz >/dev/null"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+    start_period: 5s
+
+x-efc-service: &efc-service
+  image: ${KVCS_EFC_IMAGE:-ghcr.io/aliyun/kvcs/kvcs-efc:mainline}
+  privileged: true
+  shm_size: 1g
+  environment: &efc-env
+    KVCS_BACKEND: disk
+    KVCS_DISK_SIZE: 20G
+  healthcheck: *efc-healthcheck
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: redis-server --save "" --appendonly no --requirepass kvcs123
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "kvcs123", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  kvcs-master:
+    image: ${KVCS_MASTER_IMAGE:-ghcr.io/aliyun/kvcs/kvcs-master:mainline}
+    volumes:
+      - ./smoke-configs/master.yaml:/etc/kvcs/master.yaml:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9191/readyz >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  kvcs-efc-1:
+    <<: *efc-service
+    environment:
+      <<: *efc-env
+      KVCS_NODE_ID: "kvcs-efc-1:22101"
+    volumes:
+      - efc-sock-1:/var/run/kvcs
+      - efc-shm-1:/dev/shm
+
+  kvcs-efc-2:
+    <<: *efc-service
+    environment:
+      <<: *efc-env
+      KVCS_NODE_ID: "kvcs-efc-2:22101"
+    volumes:
+      - efc-sock-2:/var/run/kvcs
+      - efc-shm-2:/dev/shm
+
+  kvcs-efc-3:
+    <<: *efc-service
+    environment:
+      <<: *efc-env
+      KVCS_NODE_ID: "kvcs-efc-3:22101"
+    volumes:
+      - efc-sock-3:/var/run/kvcs
+      - efc-shm-3:/dev/shm
+
+  kvcs-node-manager-1:
+    <<: *nm-service
+    volumes:
+      - ./smoke-configs/nm-1.yaml:/etc/kvcs/nodemanager.yaml:ro
+      - efc-sock-1:/var/run/kvcs
+    depends_on:
+      redis:
+        condition: service_healthy
+      kvcs-efc-1:
+        condition: service_healthy
+
+  kvcs-node-manager-2:
+    <<: *nm-service
+    volumes:
+      - ./smoke-configs/nm-2.yaml:/etc/kvcs/nodemanager.yaml:ro
+      - efc-sock-2:/var/run/kvcs
+    depends_on:
+      redis:
+        condition: service_healthy
+      kvcs-efc-2:
+        condition: service_healthy
+
+  kvcs-node-manager-3:
+    <<: *nm-service
+    volumes:
+      - ./smoke-configs/nm-3.yaml:/etc/kvcs/nodemanager.yaml:ro
+      - efc-sock-3:/var/run/kvcs
+    depends_on:
+      redis:
+        condition: service_healthy
+      kvcs-efc-3:
+        condition: service_healthy
+
+  client:
+    image: ${KVCS_SDK_CLIENT_IMAGE:-ghcr.io/aliyun/kvcs/kvcs-sdk-client:mainline}
+    shm_size: 1g
+    command: ["kvcs-client-smoke"]
+    depends_on:
+      kvcs-master:
+        condition: service_healthy
+      kvcs-efc-1:
+        condition: service_healthy
+      kvcs-node-manager-1:
+        condition: service_healthy
+      kvcs-efc-2:
+        condition: service_healthy
+      kvcs-node-manager-2:
+        condition: service_healthy
+      kvcs-efc-3:
+        condition: service_healthy
+      kvcs-node-manager-3:
+        condition: service_healthy
+    volumes:
+      - efc-sock-1:/var/run/kvcs
+      - efc-shm-1:/dev/shm
+
+volumes:
+  efc-sock-1:
+  efc-shm-1:
+  efc-sock-2:
+  efc-shm-2:
+  efc-sock-3:
+  efc-shm-3:

@@ -1,0 +1,26 @@
+node:
+  id: "kvcs-efc-2:22101"
+  socket: /var/run/kvcs/efc-grpc.sock
+  node_class: "1"
+  vpc_endpoint: "kvcs-efc-2:22101"
+  rdma_endpoint: ""
+  location:
+    region: cn-hangzhou
+    az: cn-hangzhou-a
+    hpn_zone: zone-1
+cluster: pool-a
+redis:
+  addr: redis:6379
+  password: kvcs123
+gc:
+  high_watermark: 0.85
+  low_watermark: 0.75
+  check_interval_seconds: 2
+  batch_size: 100
+heartbeat:
+  interval_seconds: 1
+tasks:
+  poll_interval_seconds: 1
+  reclaim_interval_seconds: 2
+  min_idle_seconds: 2
+  max_retries: 3
