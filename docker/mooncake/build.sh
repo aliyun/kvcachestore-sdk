@@ -31,8 +31,8 @@ esac
 
 arch="$(uname -m)"
 case "$arch" in
-  x86_64)  sdk_tag="x86_64" ;;
-  aarch64) sdk_tag="aarch64" ;;
+  x86_64)  sdk_tag="x86_64"; cache_arch="amd64" ;;
+  aarch64) sdk_tag="aarch64"; cache_arch="arm64" ;;
   *)       echo "ERROR: unsupported arch: $arch" >&2; exit 1 ;;
 esac
 
@@ -109,6 +109,7 @@ for line in lines:
     patched.append(line)
     if line.startswith("RUN bash dependencies.sh"):
         patched.append("ENV PKG_CONFIG_PATH=/workspace/kvcs-sdk/sdk/C")
+        patched.append("ENV LD_LIBRARY_PATH=/workspace/kvcs-sdk/sdk/lib")
     if line.startswith("FROM ") and line.endswith(" AS runtime"):
         runtime_seen = True
         patched.extend([
@@ -126,6 +127,10 @@ if ! grep -q 'PKG_CONFIG_PATH=/workspace/kvcs-sdk/sdk/C' docker/mooncake.Dockerf
   echo "ERROR: PKG_CONFIG_PATH injection failed" >&2
   exit 1
 fi
+if ! grep -q 'LD_LIBRARY_PATH=/workspace/kvcs-sdk/sdk/lib' docker/mooncake.Dockerfile; then
+  echo "ERROR: builder SDK library path injection failed" >&2
+  exit 1
+fi
 if ! grep -q 'COPY --from=builder /workspace/kvcs-sdk/sdk/lib /usr/local/lib' docker/mooncake.Dockerfile; then
   echo "ERROR: runtime SDK library injection failed" >&2
   exit 1
@@ -137,10 +142,12 @@ if [ "${MOONCAKE_DRY_RUN:-0}" = "1" ]; then
 fi
 
 echo ">> Building with upstream Dockerfile (full CUDA, jobs=${BUILD_JOBS})..."
-CACHE_ARGS=()
-if [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
-  CACHE_ARGS+=(--cache-from type=gha --cache-to type=gha,mode=max)
-fi
+BUILDKIT_CACHE_DIR="${BUILDKIT_CACHE_DIR:-/data/buildx-cache/mooncake-${cache_arch}}"
+mkdir -p "$BUILDKIT_CACHE_DIR"
+CACHE_ARGS=(
+  --cache-from "type=local,src=${BUILDKIT_CACHE_DIR}"
+  --cache-to "type=local,dest=${BUILDKIT_CACHE_DIR},mode=max"
+)
 
 if docker buildx version >/dev/null 2>&1; then
   docker buildx build \
