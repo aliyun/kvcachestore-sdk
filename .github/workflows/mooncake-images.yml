@@ -1,6 +1,3 @@
-# Mooncake image build and distribution.
-# Separate from the KVCacheStore image workflow by design.
-
 name: mooncake-images
 
 on:
@@ -19,7 +16,6 @@ on:
         required: false
         type: string
   schedule:
-    # 02:50 Beijing time, daily.
     - cron: '50 18 * * *'
 
 permissions:
@@ -51,7 +47,6 @@ jobs:
             TAG_BASE='${{ inputs.tag }}'
             [ -n "$TAG_BASE" ] || TAG_BASE="$V"
             TAGS=("$TAG_BASE")
-            # latest only for real releases: never on a tag override (test builds).
             if [ -z '${{ inputs.tag }}' ] && [ '${{ inputs.push-latest }}' = 'true' ]; then
               TAGS+=('latest')
             fi
