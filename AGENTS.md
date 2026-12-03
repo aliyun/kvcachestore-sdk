@@ -1,5 +1,28 @@
 # Repository Guidelines
 
+## Workflow Design
+
+All testing lives in `ci.yml`; `images.yml` is a pure artifact pipeline.
+
+- `ci.yml` (PR + push main): lint; per-component image builds exported as
+  artifacts (`docker save | gzip`); one test job per compose scenario in
+  `docker/compose/`. A scenario may pair `<scenario>.yaml` with
+  `<scenario>-run.sh`, which starts the long-running stack and runs the
+  assertion containers in order; otherwise the compose file is self-contained
+  and `up --exit-code-from client` decides. Scenarios are discovered from
+  `docker/compose/*.yaml` — adding a file there adds a test job. Image
+  transfer uses artifacts, never registry tags: PRs do not write to GHCR and
+  fork PRs work without extra permissions.
+- `images.yml` (dispatch + schedule): the release dispatch (version input
+  optional — falls back to `VERSION`; `tag` input for test builds; `push-latest`
+  adds `:latest`); the daily `mainline` rebuild discovered from the repo
+  manifest; pipeline `build x8` (native runners, per-arch process smoke) ->
+  `manifest` merge -> optional Docker Hub sync (`vars.DOCKERHUB_ENABLED`).
+- The publish path carries no compose scenarios; the released combination is
+  validated by ci.yml on the `VERSION` bump PR (see Versioning).
+- Planned: when the Helm chart lands in `helm/`, extend ci.yml with a
+  kind-based job and add a `chart-release` job to images.yml.
+
 ## Versioning
 
 - `VERSION` is the single source of the base package version: PR CI builds from it,
