@@ -131,6 +131,11 @@ if ! grep -q 'COPY --from=builder /workspace/kvcs-sdk/sdk/lib /usr/local/lib' do
   exit 1
 fi
 
+if [ "${MOONCAKE_DRY_RUN:-0}" = "1" ]; then
+  echo ">> Dry run complete"
+  exit 0
+fi
+
 echo ">> Building with upstream Dockerfile (full CUDA, jobs=${BUILD_JOBS})..."
 CACHE_ARGS=()
 if [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
