@@ -1,6 +1,6 @@
 # Server packages
 
-KVCacheStore publishes DEB and RPM server packages to the public package repository at `https://kvcachestore.oss-cn-hangzhou.aliyuncs.com`.
+KVCacheStore publishes DEB and RPM server packages to the public package repository at `https://kvcachestore.oss-accelerate.aliyuncs.com`.
 
 Packages: `kvcs-efc`, `kvcs-master`, `kvcs-node-manager`; optional: `kvcs-ilogtail`, `kvcs-iostat`.
 
@@ -10,9 +10,9 @@ Import the signing key and configure the repository:
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://kvcachestore.oss-cn-hangzhou.aliyuncs.com/gpg/kvcachestore-release.asc |
+curl -fsSL https://kvcachestore.oss-accelerate.aliyuncs.com/gpg/kvcachestore-release.asc |
   sudo tee /etc/apt/keyrings/kvcachestore-release.asc >/dev/null
-echo "deb [signed-by=/etc/apt/keyrings/kvcachestore-release.asc] https://kvcachestore.oss-cn-hangzhou.aliyuncs.com stable main" |
+echo "deb [signed-by=/etc/apt/keyrings/kvcachestore-release.asc] https://kvcachestore.oss-accelerate.aliyuncs.com stable main" |
   sudo tee /etc/apt/sources.list.d/kvcachestore.list >/dev/null
 ```
 
@@ -37,10 +37,10 @@ Create `/etc/yum.repos.d/kvcachestore.repo`:
 sudo tee /etc/yum.repos.d/kvcachestore.repo >/dev/null <<'EOF'
 [kvcachestore]
 name=KVCacheStore
-baseurl=https://kvcachestore.oss-cn-hangzhou.aliyuncs.com
+baseurl=https://kvcachestore.oss-accelerate.aliyuncs.com
 repo_gpgcheck=1
 gpgcheck=0
-gpgkey=https://kvcachestore.oss-cn-hangzhou.aliyuncs.com/gpg/kvcachestore-release.asc
+gpgkey=https://kvcachestore.oss-accelerate.aliyuncs.com/gpg/kvcachestore-release.asc
 enabled=1
 EOF
 ```
