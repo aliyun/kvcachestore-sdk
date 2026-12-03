@@ -185,3 +185,38 @@ jobs:
                 "$GHCR_NS/$comp:$TAG_BASE-amd64" "$GHCR_NS/$comp:$TAG_BASE-arm64"
             done
           done
+
+  mooncake:
+    name: build mooncake (KVCS adapter)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Resolve version
+        id: meta
+        run: |
+          V=$(tr -d '[:space:]' < VERSION)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build mooncake with KVCS SDK
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${{ github.repository_owner }}/kvcs/mooncake"
+          TAG="${{ steps.meta.outputs.version }}"
+          bash docker/mooncake/build.sh
+          docker tag mooncake-kvcs "${IMAGE}:${TAG}"
+          docker push "${IMAGE}:${TAG}"
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${{ github.repository_owner }}/kvcs/mooncake"
+          TAG="${{ steps.meta.outputs.version }}"
+          docker run --rm --entrypoint python3 "${IMAGE}:${TAG}"             -c 'from mooncake.store import MooncakeDistributedStore'
