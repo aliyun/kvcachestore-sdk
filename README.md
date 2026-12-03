@@ -7,9 +7,23 @@ SDK and docker images for [KVCacheStore](https://www.aliyun.com/product/kvcaches
 SDK tarballs (`x86_64` / `aarch64`) and Python wheels are attached to each
 [GitHub Release](https://github.com/aliyun/kvcachestore-sdk/releases).
 
-## Server Docker Images
+## Docker Images
 
-- [ghcr.io/aliyun/kvcs](https://github.com/aliyun/kvcachestore-sdk/pkgs/container/kvcs%2Fkvcs-efc)
+Images are published under `ghcr.io/aliyun/kvcs`:
+
+| Image | Purpose |
+|-------|---------|
+| [`kvcs-efc`](https://github.com/aliyun/kvcachestore-sdk/pkgs/container/kvcs%2Fkvcs-efc) | EFC data-plane sidecar |
+| [`kvcs-master`](https://github.com/aliyun/kvcachestore-sdk/pkgs/container/kvcs%2Fkvcs-master) | control-plane master |
+| [`kvcs-node-manager`](https://github.com/aliyun/kvcachestore-sdk/pkgs/container/kvcs%2Fkvcs-node-manager) | node manager |
+| [`kvcs-sdk-client`](https://github.com/aliyun/kvcachestore-sdk/pkgs/container/kvcs%2Fkvcs-sdk-client) | SDK client container |
+| [`mooncake`](https://github.com/aliyun/kvcachestore-sdk/pkgs/container/kvcs%2Fmooncake) | Mooncake Store with the KVCS adapter |
+
+Pull with a release tag (for example, `0.8.0`) or `latest`:
+
+```bash
+docker pull ghcr.io/aliyun/kvcs/kvcs-efc:latest
+```
 
 ## Server Packages
 
