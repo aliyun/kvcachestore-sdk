@@ -109,6 +109,7 @@ for line in lines:
     patched.append(line)
     if line.startswith("RUN bash dependencies.sh"):
         patched.append("ENV PKG_CONFIG_PATH=/workspace/kvcs-sdk/sdk/C")
+        patched.append("ENV LD_LIBRARY_PATH=/workspace/kvcs-sdk/sdk/lib")
     if line.startswith("FROM ") and line.endswith(" AS runtime"):
         runtime_seen = True
         patched.extend([
@@ -124,6 +125,10 @@ PY
 
 if ! grep -q 'PKG_CONFIG_PATH=/workspace/kvcs-sdk/sdk/C' docker/mooncake.Dockerfile; then
   echo "ERROR: PKG_CONFIG_PATH injection failed" >&2
+  exit 1
+fi
+if ! grep -q 'LD_LIBRARY_PATH=/workspace/kvcs-sdk/sdk/lib' docker/mooncake.Dockerfile; then
+  echo "ERROR: builder SDK library path injection failed" >&2
   exit 1
 fi
 if ! grep -q 'COPY --from=builder /workspace/kvcs-sdk/sdk/lib /usr/local/lib' docker/mooncake.Dockerfile; then
