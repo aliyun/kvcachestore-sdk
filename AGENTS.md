@@ -23,6 +23,11 @@ All testing lives in `ci.yml`; `images.yml` is a pure artifact pipeline.
   validated by ci.yml on the `VERSION` bump PR (see Versioning).
 - Planned: when the Helm chart lands in `helm/`, extend ci.yml with a
   kind-based job and add a `chart-release` job to images.yml.
+- `docs-preview.yml` (PR): builds docs with Hugo Extended + Dart Sass, lints
+  internal links with htmltest, and publishes per-PR previews to
+  `gh-pages/pr-preview/pr-<n>/`.
+- `docs-publish.yml` (push main): same build, publishes to the `gh-pages` root;
+  Pages serves `https://aliyun.github.io/kvcachestore-sdk/`.
 
 ## Documentation Layout
 
