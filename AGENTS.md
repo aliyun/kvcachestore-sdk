@@ -8,7 +8,8 @@ All testing lives in `ci.yml`; `images.yml` is a pure artifact pipeline.
   artifacts (`docker save | gzip`); one test job per compose scenario in
   `docker/compose/`. A scenario may pair `<scenario>.yaml` with
   `<scenario>-run.sh`, which starts the long-running stack and runs the
-  assertion containers in order; otherwise the compose file is self-contained
+  assertion containers in order (CI invokes the runner with the scenario
+  path); otherwise the compose file is self-contained
   and `up --exit-code-from client` decides. Scenarios are discovered from
   `docker/compose/*.yaml` — adding a file there adds a test job. Image
   transfer uses artifacts, never registry tags: PRs do not write to GHCR and

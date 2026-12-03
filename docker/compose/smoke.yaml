@@ -1,15 +1,15 @@
 # Full-stack smoke test: 3 EFC data-plane nodes (disk backend on loop devices)
-# with 3 node-managers, one kvcs-master and Redis, plus an SDK client that runs
-# kvcs-client-smoke (CLI + Python SDK put/get/delete over the shared UDS socket).
-# The client exits non-zero on failure; any unhealthy service fails startup.
+# with 3 node-managers, one kvcs-master and Redis. The low-level client runs
+# kvcs-client-smoke (CLI + Python SDK over the shared UDS socket and shm);
+# cross-node namespace assertions run smoke-assert.py through each node's EFC.
+# Any failing assertion exits non-zero; an unhealthy service fails startup.
 #
 # Images are injected via env; defaults point at the rolling mainline tag:
 #   KVCS_EFC_IMAGE / KVCS_MASTER_IMAGE / KVCS_NODE_MANAGER_IMAGE /
 #   KVCS_SDK_CLIENT_IMAGE. Per-arch tags test one architecture; multi-arch tags
 # also work.
 #
-# Run: docker compose -f docker/compose/smoke.yaml up \
-#        --abort-on-container-exit --exit-code-from client
+# Run: bash docker/compose/smoke-run.sh
 
 x-efc-healthcheck: &efc-healthcheck
   test: ["CMD-SHELL", "test -S /var/run/kvcs/efc-grpc.sock && bash -c \"echo > /dev/tcp/$$(hostname -i)/22101\" || exit 1"]
@@ -136,20 +136,19 @@ services:
       KVCS_REDIS: redis:6379
       KVCS_REDIS_PASSWORD: kvcs123
     command:
-      - bash
-      - -c
-      - >-
-        GOT=$$(kvcs_cli get --redis "$$KVCS_REDIS" --redis-password "$$KVCS_REDIS_PASSWORD"
-        --key cross-node-smoke 2>/dev/null) &&
-        [ "$$GOT" = "written-on-efc-1" ] &&
-        echo "PASS: efc-2 read the key written on efc-1" ||
-        { echo "FAIL: efc-2 cross-node get: got='$$GOT'"; exit 1; }
+      - python3
+      - /smoke-assert.py
+      - get
+      - default
+      - cross-node-smoke
+      - written-on-efc-1
     depends_on:
       kvcs-efc-2:
         condition: service_healthy
     volumes:
       - efc-sock-2:/var/run/kvcs
       - efc-shm-2:/dev/shm
+      - ./smoke-assert.py:/smoke-assert.py:ro
 
   client-3:
     image: ${KVCS_SDK_CLIENT_IMAGE:-ghcr.io/aliyun/kvcs/kvcs-sdk-client:mainline}
@@ -157,24 +156,24 @@ services:
     shm_size: 1g
     environment: *client-env
     command:
-      - bash
-      - -c
-      - >-
-        GOT=$$(kvcs_cli get --redis "$$KVCS_REDIS" --redis-password "$$KVCS_REDIS_PASSWORD"
-        --key cross-node-smoke 2>/dev/null) &&
-        [ "$$GOT" = "written-on-efc-1" ] &&
-        echo "PASS: efc-3 read the key written on efc-1" ||
-        { echo "FAIL: efc-3 cross-node get: got='$$GOT'"; exit 1; }
+      - python3
+      - /smoke-assert.py
+      - get
+      - default
+      - cross-node-smoke
+      - written-on-efc-1
     depends_on:
       kvcs-efc-3:
         condition: service_healthy
     volumes:
       - efc-sock-3:/var/run/kvcs
       - efc-shm-3:/dev/shm
+      - ./smoke-assert.py:/smoke-assert.py:ro
 
   client:
     image: ${KVCS_SDK_CLIENT_IMAGE:-ghcr.io/aliyun/kvcs/kvcs-sdk-client:mainline}
     shm_size: 1g
+    environment: *client-env
     command: ["kvcs-client-smoke"]
     depends_on:
       kvcs-master:
@@ -194,6 +193,7 @@ services:
     volumes:
       - efc-sock-1:/var/run/kvcs
       - efc-shm-1:/dev/shm
+      - ./smoke-assert.py:/smoke-assert.py:ro
 
 volumes:
   efc-sock-1:
