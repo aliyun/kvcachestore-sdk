@@ -2,8 +2,18 @@
 
 SDK and docker images for [KVCacheStore](https://www.aliyun.com/product/kvcachestore).
 
-- Docker images: [ghcr.io/aliyun/kvcs](https://github.com/aliyun/kvcachestore-sdk/pkgs/container/kvcs%2Fkvcs-efc)
-- Server packages: [DEB/RPM usage](docs/server-packages.md)
+## SDK Downloads
+
+SDK tarballs (`x86_64` / `aarch64`) and Python wheels are attached to each
+[GitHub Release](https://github.com/aliyun/kvcachestore-sdk/releases).
+
+## Server Docker Images
+
+- [ghcr.io/aliyun/kvcs](https://github.com/aliyun/kvcachestore-sdk/pkgs/container/kvcs%2Fkvcs-efc)
+
+## Server Packages
+
+- [DEB/RPM usage](docs/server-packages.md)
 
 ## License
 
