@@ -1,0 +1,60 @@
+name: docs publish
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs-publish.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: docs-publish
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Hugo
+        run: |
+          curl -fsSL https://github.com/gohugoio/hugo/releases/download/v0.140.0/hugo_extended_0.140.0_linux-amd64.tar.gz | tar -xz
+          sudo install -m 0755 hugo /usr/local/bin/hugo
+          hugo version
+
+      - name: Install Dart Sass
+        run: |
+          curl -fsSL https://github.com/sass/dart-sass/releases/download/1.108.2/dart-sass-1.108.2-linux-x64.tar.gz | tar -xz
+          sudo mv dart-sass /opt/dart-sass
+          echo "/opt/dart-sass" >> "$GITHUB_PATH"
+          /opt/dart-sass/sass --version
+
+      - name: Build docs
+        working-directory: docs
+        run: hugo --gc --minify --baseURL "/"
+
+      - name: Lint docs links
+        working-directory: docs
+        run: |
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/htmltest.tgz \
+            https://github.com/wjdp/htmltest/releases/download/v0.17.0/htmltest_0.17.0_linux_amd64.tar.gz
+          tar xzf /tmp/htmltest.tgz -C /tmp htmltest
+          /tmp/htmltest
+
+      - name: Build docs for production
+        working-directory: docs
+        run: hugo --gc --minify --baseURL "https://aliyun.github.io/kvcachestore-sdk/"
+
+      - name: Publish to gh-pages root
+        # v4
+        uses: JamesIves/github-pages-deploy-action@4a3abc783e1a24ab44c16e869ad83caf6b4cc23
+        with:
+          branch: gh-pages
+          folder: docs/public
+          clean: true
+          clean-exclude: pr-preview
