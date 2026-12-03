@@ -48,7 +48,7 @@ rm -f /tmp/kvcs-sdk.tar.gz
 
 echo ">> Injecting PKG_CONFIG_PATH into upstream Dockerfile..."
 # Single-line injection: cmake's pkg_check_modules("kvcs>=0.6.0") auto-detects the SDK
-sed -i '/^RUN bash dependencies.sh$/a ENV PKG_CONFIG_PATH=/workspace/kvcs-sdk/sdk/C' \
+sed -i '/^RUN bash dependencies\.sh/a ENV PKG_CONFIG_PATH=/workspace/kvcs-sdk/sdk/C' \
     docker/mooncake.Dockerfile
 
 # Fail-fast check: verify the injection landed
