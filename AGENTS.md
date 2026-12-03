@@ -14,6 +14,10 @@ All testing lives in `ci.yml`; `images.yml` is a pure artifact pipeline.
   `docker/compose/*.yaml` — adding a file there adds a test job. Image
   transfer uses artifacts, never registry tags: PRs do not write to GHCR and
   fork PRs work without extra permissions.
+- `ci.yml` also scans each built image with Trivy (`vuln,license`) and uploads
+  per-component SARIF to the Security tab via `codeql-action/upload-sarif`.
+  The scan is report-only (no CI gate on third-party CVEs); fork PRs run the
+  scan but skip the upload because their token cannot write code-scanning data.
 - `images.yml` (dispatch + schedule): the release dispatch (version input
   optional — falls back to `VERSION`; `tag` input for test builds; `push-latest`
   adds `:latest`); the daily `mainline` rebuild discovered from the repo
