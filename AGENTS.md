@@ -18,7 +18,7 @@ All testing lives in `ci.yml`; `images.yml` is a pure artifact pipeline.
   optional — falls back to `VERSION`; `tag` input for test builds; `push-latest`
   adds `:latest`); the daily `mainline` rebuild discovered from the repo
   manifest; pipeline `build x8` (native runners, per-arch process smoke) ->
-  `manifest` merge -> optional Docker Hub sync (`vars.DOCKERHUB_ENABLED`).
+  `manifest` merge.
 - The publish path carries no compose scenarios; the released combination is
   validated by ci.yml on the `VERSION` bump PR (see Versioning).
 - Planned: when the Helm chart lands in `helm/`, extend ci.yml with a
