@@ -117,8 +117,16 @@ jobs:
           IMG="$GHCR_NS/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}"
           docker run --rm --entrypoint bash "$IMG" -c '
             set -euo pipefail
-            if ldd /usr/local/lib/libkvcs.so | grep -q "not found"; then
-              echo "ERROR: libkvcs.so has unresolved dependencies" >&2
+            lib=""
+            for dir in /usr/local/lib /opt/kvcs-sdk/lib; do
+              if [ -e "$dir/libkvcs.so" ]; then lib="$dir/libkvcs.so"; break; fi
+            done
+            if [ -z "$lib" ]; then
+              echo "ERROR: libkvcs.so missing from image" >&2
+              exit 1
+            fi
+            if ldd "$lib" | grep -q "not found"; then
+              echo "ERROR: $lib has unresolved dependencies" >&2
               exit 1
             fi
             python -c "import mooncake"
