@@ -126,12 +126,21 @@ jobs:
             docker load -i "$f"
           done
 
+      # Scenario protocol: if <scenario-base>-run.sh exists next to the
+      # compose file, it orchestrates the assertions; otherwise the compose
+      # file is self-contained and up --exit-code-from client decides.
       - name: Run scenario
         run: |
           set -euo pipefail
-          KVCS_EFC_IMAGE=kvcs-efc:ci \
-          KVCS_MASTER_IMAGE=kvcs-master:ci \
-          KVCS_NODE_MANAGER_IMAGE=kvcs-node-manager:ci \
-          KVCS_SDK_CLIENT_IMAGE=kvcs-sdk-client:ci \
-          docker compose -f '${{ matrix.scenario }}' up \
-            --abort-on-container-exit --exit-code-from client
+          S='${{ matrix.scenario }}'
+          export KVCS_EFC_IMAGE=kvcs-efc:ci
+          export KVCS_MASTER_IMAGE=kvcs-master:ci
+          export KVCS_NODE_MANAGER_IMAGE=kvcs-node-manager:ci
+          export KVCS_SDK_CLIENT_IMAGE=kvcs-sdk-client:ci
+          R="${S%.yaml}-run.sh"
+          if [ -f "$R" ]; then
+            bash "$R"
+          else
+            docker compose -f "$S" up \
+              --abort-on-container-exit --exit-code-from client
+          fi
