@@ -1,0 +1,154 @@
+# Mooncake image build and distribution.
+# Separate from the KVCacheStore image workflow by design.
+
+name: mooncake-images
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'KVCS SDK version (e.g. 0.8.0). Empty = read from the VERSION file.'
+        required: false
+        type: string
+      push-latest:
+        description: 'Also tag :latest'
+        type: boolean
+        default: true
+      tag:
+        description: 'Override the published tag (default: version). Use for test builds so release tags are never touched; :latest is not pushed when set.'
+        required: false
+        type: string
+  schedule:
+    # 02:50 Beijing time, daily.
+    - cron: '50 18 * * *'
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  GHCR_NS: ghcr.io/${{ github.repository_owner }}/kvcs
+  KVCS_REPO_URL: https://kvcachestore.oss-cn-hangzhou.aliyuncs.com
+
+jobs:
+  meta:
+    name: resolve version and tags
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tagbase: ${{ steps.meta.outputs.tagbase }}
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Resolve version and tag set
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V='${{ inputs.version }}'
+            [ -n "$V" ] || V=$(tr -d '[:space:]' < VERSION)
+            TAG_BASE='${{ inputs.tag }}'
+            [ -n "$TAG_BASE" ] || TAG_BASE="$V"
+            TAGS=("$TAG_BASE")
+            # latest only for real releases: never on a tag override (test builds).
+            if [ -z '${{ inputs.tag }}' ] && [ '${{ inputs.push-latest }}' = 'true' ]; then
+              TAGS+=('latest')
+            fi
+          else
+            V=$(curl -fsSL "$KVCS_REPO_URL/repo/manifest.json" | python3 -c '
+              import json, re, sys
+              pkgs = json.load(sys.stdin)["packages"]
+              vs = {p["version"] for p in pkgs
+                    if p["name"] == "kvcs-efc" and p["format"] == "deb"
+                    and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", p["version"])}
+              print(max(vs, key=lambda s: tuple(map(int, s.split(".")))))')
+            TAG_BASE='mainline'
+            TAGS=("mainline")
+          fi
+          case "$V" in
+            ''|*[!0-9a-zA-Z._~-]*) echo "ERROR: bad version: $V" >&2; exit 2 ;;
+          esac
+          case "$TAG_BASE" in
+            ''|*[!0-9a-zA-Z._~-]*) echo "ERROR: bad tag: $TAG_BASE" >&2; exit 2 ;;
+          esac
+          {
+            echo "version=$V"
+            echo "tagbase=$TAG_BASE"
+            echo "tags=$(IFS=,; echo "${TAGS[*]}")"
+          } >> "$GITHUB_OUTPUT"
+
+  mooncake:
+    name: build mooncake (${{ matrix.arch }})
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build mooncake with KVCS SDK
+        env:
+          IMAGE_NAME: ${{ env.GHCR_NS }}/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
+          KVCS_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash docker/mooncake/build.sh
+
+      - name: Push mooncake image
+        run: |
+          set -euo pipefail
+          docker push "$GHCR_NS/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}"
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          IMG="$GHCR_NS/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}"
+          docker run --rm --entrypoint bash "$IMG" -c '
+            set -euo pipefail
+            if ldd /usr/local/lib/libkvcs.so | grep -q "not found"; then
+              echo "ERROR: libkvcs.so has unresolved dependencies" >&2
+              exit 1
+            fi
+            python3 -c "from mooncake.store import MooncakeDistributedStore"
+            mooncake_client --help >/dev/null
+          '
+
+  mooncake-manifest:
+    name: merge mooncake multi-arch tags
+    needs: [mooncake, meta]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge mooncake images
+        run: |
+          set -euo pipefail
+          TAG_BASE='${{ needs.meta.outputs.tagbase }}'
+          IFS=',' read -ra TAGS <<< '${{ needs.meta.outputs.tags }}'
+          for t in "${TAGS[@]}"; do
+            docker buildx imagetools create \
+              -t "$GHCR_NS/mooncake:$t" \
+              "$GHCR_NS/mooncake:$TAG_BASE-amd64" \
+              "$GHCR_NS/mooncake:$TAG_BASE-arm64"
+          done
