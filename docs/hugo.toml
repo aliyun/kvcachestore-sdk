@@ -24,7 +24,7 @@ defaultContentLanguage = "en"
     endLevel = 3
 
   [markup.goldmark.renderer]
-    unsafe = true
+    unsafe = false
 
 [params]
   [params.docs]
