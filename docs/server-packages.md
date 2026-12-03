@@ -75,3 +75,9 @@ yum --showduplicates list kvcs-efc
 # or:
 dnf --showduplicates list kvcs-efc
 ```
+
+## License
+
+The server packages are proprietary and are not covered by this repository's
+[Apache-2.0](../LICENSE) license; the repository license applies only to its
+own packaging files and documentation.
