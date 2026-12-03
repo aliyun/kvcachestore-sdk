@@ -42,6 +42,18 @@ jobs:
           # shellcheck disable=SC2016  # $err is a Go template variable, not shell
           /tmp/actionlint -format '{{range $err := .}}::error file={{$err.Filepath}}::{{println $err.Message}}{{end}}'
 
+  mooncake:
+    name: mooncake dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Validate Mooncake build inputs
+        run: |
+          set -euo pipefail
+          MOONCAKE_DRY_RUN=1 bash docker/mooncake/build.sh
+
   build:
     name: build ${{ matrix.component }}
     runs-on: ubuntu-latest
