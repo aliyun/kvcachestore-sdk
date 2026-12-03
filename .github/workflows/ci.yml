@@ -26,7 +26,7 @@ jobs:
       - name: Python syntax
         run: |
           python3 -m py_compile docker/kvcs-efc/disk-init.py \
-            docker/kvcs-efc/smoketest.py
+            docker/kvcs-efc/smoketest.py docker/compose/smoke-assert.py
 
       - name: Secret and internal endpoint scan
         run: |
