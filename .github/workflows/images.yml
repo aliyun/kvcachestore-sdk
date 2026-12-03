@@ -108,6 +108,11 @@ jobs:
         run: |
           set -euo pipefail
           IMG="$GHCR_NS/${{ matrix.component }}:${{ steps.meta.outputs.tagbase }}-${{ matrix.arch }}"
+          LOG="$(mktemp)"
+          trap 'rm -f "$LOG"' EXIT
+          check_log() {
+            grep -q "$1" "$LOG" || { cat "$LOG"; exit 1; }
+          }
           case '${{ matrix.component }}' in
             kvcs-efc)
               docker run --rm --entrypoint /usr/bin/kvcs_cli "$IMG" -V | grep -q '^v' ;;
@@ -115,9 +120,11 @@ jobs:
               docker run --rm --entrypoint /usr/bin/kvcs_cli "$IMG" -V | grep -q '^v'
               docker run --rm --entrypoint python3 "$IMG" -c 'import kvcs' ;;
             kvcs-master)
-              timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'config loaded' ;;
+              timeout 10 docker run --rm "$IMG" >"$LOG" 2>&1 || true
+              check_log 'config loaded' ;;
             kvcs-node-manager)
-              timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'starting' ;;
+              timeout 10 docker run --rm "$IMG" >"$LOG" 2>&1 || true
+              check_log 'starting' ;;
           esac
 
   manifest:
