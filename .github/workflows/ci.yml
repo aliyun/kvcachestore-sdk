@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
   lint:
@@ -79,6 +80,27 @@ jobs:
           cache-from: type=gha,scope=ci-${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=ci-${{ matrix.component }}
           provenance: false
+
+      # Report-only: no CI gate on third-party base-image CVEs/licenses.
+      # Fork PRs cannot write to code scanning; they validate the scan path
+      # but skip the upload instead of failing on the read-only token.
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ matrix.component }}:ci
+          scanners: vuln,license
+          format: sarif
+          output: trivy-${{ matrix.component }}.sarif
+
+      - name: Upload Trivy results to Security tab
+        if: >-
+          github.event_name == 'push' ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-${{ matrix.component }}.sarif
+          category: trivy-image-${{ matrix.component }}
 
       - name: Export image
         run: docker save "${{ matrix.component }}:ci" | gzip > "/tmp/image-${{ matrix.component }}.tar.gz"

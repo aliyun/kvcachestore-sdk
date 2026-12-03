@@ -29,7 +29,7 @@ permissions:
 env:
   GHCR_NS: ghcr.io/${{ github.repository_owner }}/kvcs
   DH_NS: docker.io/kvcs
-  COMPONENTS: kvcs-efc kvcs-master kvcs-node-manager kvcs-sdk-client
+  COMPONENTS: kvcs-efc kvcs-master kvcs-node-manager kvcs-sdk-client mooncake
   KVCS_REPO_URL: https://kvcachestore.oss-cn-hangzhou.aliyuncs.com
 
 jobs:
@@ -98,6 +98,7 @@ jobs:
           tags: ${{ env.GHCR_NS }}/${{ matrix.component }}:${{ steps.meta.outputs.tagbase }}-${{ matrix.arch }}
           build-args: |
             KVCS_VERSION=${{ steps.meta.outputs.version }}
+            MOONCAKE_REF=${{ vars.MOONCAKE_REF || 'main' }}
           cache-from: type=gha,scope=${{ matrix.component }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}-${{ matrix.arch }}
           provenance: false
@@ -118,6 +119,8 @@ jobs:
               timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'config loaded' ;;
             kvcs-node-manager)
               timeout 10 docker run --rm "$IMG" 2>&1 | grep -q 'starting' ;;
+            mooncake)
+              docker run --rm --entrypoint python3 "$IMG" -c 'from mooncake.store import MooncakeDistributedStore' ;;
           esac
 
   manifest:
