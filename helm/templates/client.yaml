@@ -1,0 +1,63 @@
+{{- if .Values.client.enabled }}
+{{- $client := dict "root" . "component" "client" -}}
+{{- $node := dict "root" . "component" "node" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-client
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "kvcs.selector" $client | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kvcs.selector" $client | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.node.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.node.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "kvcs.selector" $node | nindent 18 }}
+              topologyKey: kubernetes.io/hostname
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: client
+          image: {{ include "kvcs.image" (dict "root" . "component" "sdk-client") | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            {{- include "kvcs.redisEnv" (dict "root" . "addressEnv" "KVCS_REDIS") | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: ["sh", "-ec", "test -S /var/run/kvcs/efc-grpc.sock"]
+          resources:
+            {{- toYaml .Values.client.resources | nindent 12 }}
+          volumeMounts:
+            - name: socket
+              mountPath: /var/run/kvcs
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: socket
+          hostPath:
+            path: {{ printf "/var/run/kvcs/%s/%s" .Release.Namespace .Release.Name | quote }}
+            type: Directory
+        - name: shm
+          hostPath:
+            path: {{ printf "/dev/shm/kvcs/%s/%s" .Release.Namespace .Release.Name | quote }}
+            type: Directory
+{{- end }}

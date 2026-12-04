@@ -1,4 +1,4 @@
-# PR validation: lint, image build, and compose scenario tests.
+# PR validation: lint, image build, compose scenarios, and Helm tests.
 # Design: see AGENTS.md in this directory.
 
 name: ci
@@ -41,6 +41,99 @@ jobs:
           tar xzf /tmp/actionlint.tgz -C /tmp actionlint
           # shellcheck disable=SC2016  # $err is a Go template variable, not shell
           /tmp/actionlint -format '{{range $err := .}}::error file={{$err.Filepath}}::{{println $err.Message}}{{end}}'
+
+  helm:
+    name: helm lint, package and render
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: '3.16.3'
+
+      - name: Install YAML parser
+        run: python3 -m pip install PyYAML==6.0.2
+
+      - name: Validate chart
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import subprocess
+          import tempfile
+          import yaml
+
+          chart = pathlib.Path('helm')
+          version = pathlib.Path('VERSION').read_text().strip()
+          metadata = yaml.safe_load((chart / 'Chart.yaml').read_text())
+          assert metadata['version'] == metadata['appVersion'] == version
+          assert yaml.safe_load((chart / 'values.yaml').read_text())['client']['enabled'] is False
+
+          def render(source, options, release='kvcs', namespace='kvcs-ci'):
+              result = subprocess.check_output([
+                  'helm', 'template', release, str(source), '--namespace', namespace,
+                  '--set', 'redis.address=redis.example:6379', *options,
+              ], text=True)
+              return {(doc['kind'], doc['metadata']['name']): doc
+                      for doc in yaml.safe_load_all(result) if doc}
+
+          with tempfile.TemporaryDirectory() as output:
+              subprocess.run(['helm', 'package', str(chart), '--destination', output], check=True)
+              package = pathlib.Path(output) / f"{metadata['name']}-{version}.tgz"
+              packaged = yaml.safe_load(subprocess.check_output(['helm', 'show', 'chart', str(package)], text=True))
+              assert packaged['version'] == packaged['appVersion'] == version
+              for enabled, mirror in ((False, False), (True, False), (True, True)):
+                  options = ['--set', f'client.enabled={str(enabled).lower()}']
+                  prefix = 'ghcr.io/aliyun/kvcs'
+                  if mirror:
+                      prefix = 'registry.example/kvcs'
+                      options += [
+                          '--set', f'image.repositoryPrefix={prefix}',
+                          '--set', 'image.pullSecrets[0].name=registry-auth',
+                          '--set', 'redis.existingSecret=redis-auth',
+                          '--set', 'redis.passwordKey=secret-key',
+                          '--set', r'node.nodeSelector.kubernetes\.io/hostname=cache-node',
+                          '--set', 'node.tolerations[0].key=node-role.kubernetes.io/control-plane',
+                          '--set', 'node.tolerations[0].operator=Exists',
+                          '--set', 'node.tolerations[0].effect=NoSchedule',
+                      ]
+                  subprocess.run(['helm', 'lint', str(chart), '--strict', '--set', 'redis.address=redis.example:6379', *options], check=True)
+                  docs = render(chart, options)
+                  assert docs == render(package, options)
+                  assert len(docs) == (4 if enabled else 3)
+                  node = docs['DaemonSet', 'kvcs-node']['spec']['template']['spec']
+                  assert [c['name'] for c in node['containers']] == ['efc', 'node-manager']
+                  volumes = {v['name']: v for v in node['volumes']}
+                  assert 'emptyDir' in volumes['data']
+                  expected = {f'{prefix}/kvcs-{component}:{version}'
+                              for component in ('efc', 'node-manager', 'master')}
+                  if enabled:
+                      expected.add(f'{prefix}/kvcs-sdk-client:{version}')
+                      client = docs['Deployment', 'kvcs-client']['spec']['template']['spec']
+                      assert docs['Deployment', 'kvcs-client']['spec']['replicas'] == 1
+                      assert {v['name']: v['hostPath']['path'] for v in client['volumes']} == {
+                          name: volumes[name]['hostPath']['path'] for name in ('socket', 'shm')}
+                      term = client['affinity']['podAffinity']['requiredDuringSchedulingIgnoredDuringExecution'][0]
+                      assert term['topologyKey'] == 'kubernetes.io/hostname'
+                      assert term['labelSelector']['matchLabels'] == docs['DaemonSet', 'kvcs-node']['spec']['template']['metadata']['labels']
+                      assert client.get('nodeSelector') == node.get('nodeSelector')
+                      assert client.get('tolerations') == node.get('tolerations')
+                      if mirror:
+                          assert client['imagePullSecrets'] == node['imagePullSecrets'] == [{'name': 'registry-auth'}]
+                          assert client['containers'][0]['env'][1]['valueFrom']['secretKeyRef'] == {'name': 'redis-auth', 'key': 'secret-key'}
+                      other = render(chart, options, 'other', 'other-ns')['Deployment', 'other-client']['spec']['template']['spec']
+                      assert {v['hostPath']['path'] for v in client['volumes']}.isdisjoint({v['hostPath']['path'] for v in other['volumes']})
+                  else:
+                      assert ('Deployment', 'kvcs-client') not in docs
+                      assert volumes['shm']['emptyDir'] == {'medium': 'Memory', 'sizeLimit': '1Gi'}
+                  images = {c['image'] for doc in docs.values() if doc['kind'] in ('Deployment', 'DaemonSet')
+                            for c in doc['spec']['template']['spec']['containers']}
+                  assert images == expected
+                  print(f'PASS: client={enabled}, private registry={mirror}')
+          missing_redis = subprocess.run(['helm', 'template', 'kvcs', str(chart)], capture_output=True, text=True)
+          assert missing_redis.returncode != 0 and 'redis.address must be set' in missing_redis.stderr
+          PY
 
   build:
     name: build ${{ matrix.component }}
@@ -100,6 +193,122 @@ jobs:
           import glob, json
           print("matrix=" + json.dumps([{"scenario": p} for p in sorted(glob.glob("docker/compose/*.yaml"))]))
           PYEOF
+
+  helm-smoke:
+    name: helm kind smoke
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: '3.16.3'
+
+      - name: Download images
+        uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          path: /tmp
+          merge-multiple: true
+
+      - name: Load images
+        run: |
+          set -euo pipefail
+          for f in /tmp/image-kvcs-*.tar.gz; do
+            docker load -i "$f"
+          done
+          docker pull redis:7-alpine
+
+      - name: Configure kind
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          nodes = []
+          for name, role in (('control-plane', 'control-plane'), ('worker-1', 'worker'), ('worker-2', 'worker')):
+              shm = pathlib.Path('/dev/shm') / f'kvcs-ci-{name}'
+              shm.mkdir()
+              nodes.append({'role': role, 'extraMounts': [{'hostPath': str(shm), 'containerPath': '/dev/shm'}]})
+          config = {'kind': 'Cluster', 'apiVersion': 'kind.x-k8s.io/v1alpha4', 'nodes': nodes}
+          (pathlib.Path(os.environ['RUNNER_TEMP']) / 'kvcs-kind.yaml').write_text(json.dumps(config))
+          PY
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          version: v0.24.0
+          node_image: kindest/node:v1.31.0
+          kubectl_version: v1.31.0
+          wait: 120s
+          cluster_name: kvcs
+          config: ${{ runner.temp }}/kvcs-kind.yaml
+
+      - name: Load images into kind
+        run: |
+          kind load docker-image --name kvcs \
+            kvcs-efc:ci kvcs-master:ci kvcs-node-manager:ci kvcs-sdk-client:ci redis:7-alpine
+
+      - name: Deploy chart and run SDK smoke
+        run: |
+          set -euo pipefail
+          kubectl create namespace kvcs
+          kubectl -n kvcs create deployment redis --image=redis:7-alpine
+          kubectl -n kvcs expose deployment redis --port=6379
+          kubectl -n kvcs rollout status deployment/redis --timeout=180s
+          helm upgrade --install kvcs ./helm --namespace kvcs \
+            --set image.repositoryPrefix='' --set image.tag=ci --set image.pullPolicy=Never \
+            --set redis.address=redis:6379 --set node.cluster=pool-a \
+            --set efc.storage.sizeLimit=256Mi --set client.enabled=true \
+            --wait --timeout=5m
+          kubectl -n kvcs rollout status deployment/kvcs-master --timeout=180s
+          kubectl -n kvcs rollout status daemonset/kvcs-node --timeout=180s
+          kubectl -n kvcs rollout status deployment/kvcs-client --timeout=180s
+          kubectl -n kvcs wait --for=condition=Ready pod \
+            -l app.kubernetes.io/instance=kvcs --timeout=180s
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          def pods(component):
+              result = subprocess.check_output([
+                  'kubectl', '-n', 'kvcs', 'get', 'pods', '-o', 'json', '-l',
+                  f'app.kubernetes.io/instance=kvcs,app.kubernetes.io/component={component}',
+              ], text=True)
+              return json.loads(result)['items']
+
+          nodes = pods('node')
+          clients = pods('client')
+          assert len(nodes) == 2 and len(clients) == 1
+          assert all([c['name'] for c in p['spec']['containers']] == ['efc', 'node-manager'] for p in nodes)
+          assert clients[0]['spec']['nodeName'] in {p['spec']['nodeName'] for p in nodes}
+          assert len(clients[0]['spec']['containers']) == 1
+          print('PASS: two data-plane nodes and an independent same-node Client')
+          PY
+          kubectl -n kvcs exec deployment/kvcs-client -c client -- kvcs-client-smoke
+          helm upgrade kvcs ./helm --namespace kvcs --reuse-values \
+            --set client.enabled=false --wait --timeout=5m
+          kubectl -n kvcs rollout status daemonset/kvcs-node --timeout=180s
+          test -z "$(kubectl -n kvcs get deployment kvcs-client --ignore-not-found -o name)"
+          kubectl -n kvcs wait --for=condition=Ready pod \
+            -l app.kubernetes.io/instance=kvcs --timeout=180s
+
+      - name: Failure diagnostics
+        if: ${{ failure() }}
+        continue-on-error: true
+        run: |
+          kubectl -n kvcs get pods -o wide
+          kubectl -n kvcs get events --sort-by=.lastTimestamp
+          for pod in $(kubectl -n kvcs get pods -o name); do
+            kubectl -n kvcs logs "$pod" --all-containers --tail=100
+          done
+
+      - name: Delete kind cluster
+        if: ${{ always() }}
+        run: kind delete cluster --name kvcs
 
   tests:
     name: compose ${{ matrix.scenario }}

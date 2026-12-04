@@ -1,0 +1,109 @@
+{{- $node := dict "root" . "component" "node" -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Release.Name }}-node
+spec:
+  selector:
+    matchLabels:
+      {{- include "kvcs.selector" $node | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kvcs.selector" $node | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.node.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.node.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: efc
+          image: {{ include "kvcs.image" (dict "root" . "component" "efc") | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: KVCS_NODE_ID
+              value: "$(POD_IP):22101"
+            - name: KVCS_BACKEND
+              value: fs
+            - name: KVCS_FS_DIRS
+              value: /var/lib/kvcs-data
+            - name: KVCS_GRPC_SOCKET
+              value: /var/run/kvcs/efc-grpc.sock
+            - name: KVCS_GRPC_PORT
+              value: "0"
+            - name: KVCS_SHM_DIR
+              value: /dev/shm
+            - name: KVCS_LOG_OUTPUT
+              value: stdout
+          readinessProbe:
+            exec:
+              command: ["bash", "-ec", "test -S /var/run/kvcs/efc-grpc.sock && true > /dev/tcp/$POD_IP/22101"]
+          resources:
+            {{- toYaml .Values.efc.resources | nindent 12 }}
+          volumeMounts:
+            - name: socket
+              mountPath: /var/run/kvcs
+            - name: shm
+              mountPath: /dev/shm
+            - name: data
+              mountPath: /var/lib/kvcs-data
+        - name: node-manager
+          image: {{ include "kvcs.image" (dict "root" . "component" "node-manager") | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            {{- include "kvcs.redisEnv" (dict "root" . "addressEnv" "KVCS_REDIS_ADDR") | nindent 12 }}
+            - name: KVCS_NM_HEALTH_ADDR
+              value: ":9192"
+            - name: KVCS_EFC_SOCKET
+              value: /var/run/kvcs/efc-grpc.sock
+            - name: KVCS_CLUSTER
+              value: {{ default (printf "%s-%s" .Release.Namespace .Release.Name) .Values.node.cluster | quote }}
+            - name: KVCS_NODE_CLASS
+              value: "1"
+          ports:
+            - name: health
+              containerPort: 9192
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          resources:
+            {{- toYaml .Values.nodeManager.resources | nindent 12 }}
+          volumeMounts:
+            - name: socket
+              mountPath: /var/run/kvcs
+      volumes:
+        - name: socket
+          {{- if .Values.client.enabled }}
+          hostPath:
+            path: {{ printf "/var/run/kvcs/%s/%s" .Release.Namespace .Release.Name | quote }}
+            type: DirectoryOrCreate
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: shm
+          {{- if .Values.client.enabled }}
+          hostPath:
+            path: {{ printf "/dev/shm/kvcs/%s/%s" .Release.Namespace .Release.Name | quote }}
+            type: DirectoryOrCreate
+          {{- else }}
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.efc.sharedMemorySize | quote }}
+          {{- end }}
+        - name: data
+          emptyDir:
+            sizeLimit: {{ .Values.efc.storage.sizeLimit | quote }}
