@@ -2,7 +2,7 @@
 
 ## Deploy the Repository Chart
 
-The chart in `./helm` uses the public `0.8.0` GHCR images and an external Redis instance. It creates one Master Deployment and one DaemonSet containing EFC and Node-Manager, with an optional SDK client in the same Pod. Use Linux amd64 or arm64 nodes with IPv4 Pod networking and access to GHCR. Allow the Pods to reach Redis and each other on TCP port 22101.
+The chart in `./helm` uses the public `0.8.0` GHCR images and an external Redis instance. It creates one Master Deployment and one DaemonSet containing EFC and Node-Manager, with an optional SDK client in the same Pod. Use Linux amd64 or arm64 nodes with IPv4 Pod networking and access to GHCR or a configured private mirror. Allow the Pods to reach Redis and each other on TCP port 22101.
 
 From the repository root, save the following as `source-values.yaml`, replacing the Redis address and the cache-node selector with values for your cluster. The example selects nodes labeled `kvcs.io/cache=enabled`; use an existing label or label the intended nodes before installing. Add `node.tolerations` for the target nodes' taints if needed.
 
@@ -117,7 +117,7 @@ kubectl create namespace kvcs
 
 This example uses version 0.8.0; use matching Chart, component-image, and SDK versions.
 
-Kubernetes pulls the four public component images directly from GitHub Container Registry (GHCR). No OSS image archives, manual image loading, or uploads to another registry are required. The image tags support Linux amd64 and arm64; Kubernetes selects the image matching each node's architecture.
+By default, Kubernetes pulls the four public component images directly from GitHub Container Registry (GHCR). No OSS image archives, manual image loading, or uploads to another registry are required. The image tags support Linux amd64 and arm64; Kubernetes selects the image matching each node's architecture.
 
 | Component | GHCR Image |
 |---------|----------|
@@ -127,6 +127,36 @@ Kubernetes pulls the four public component images directly from GitHub Container
 | Client | `ghcr.io/aliyun/kvcs/kvcs-sdk-client:0.8.0` |
 
 The Client image includes the SDK and `kvcs_cli`; no separate SDK download is needed for the validation steps below.
+
+### Optional: Use a Private Registry
+
+If nodes cannot reach GHCR, copy the images from a machine with access to both registries. Skopeo's `--all` preserves amd64 and arm64 images.
+
+```bash
+set -euo pipefail
+REGISTRY="<private-registry-host>"
+skopeo login "$REGISTRY"
+
+for component in efc node-manager master sdk-client; do
+  skopeo copy --all \
+    "docker://ghcr.io/aliyun/kvcs/kvcs-${component}:0.8.0" \
+    "docker://${REGISTRY}/kvcs/kvcs-${component}:0.8.0"
+done
+```
+
+Set the mirror prefix in your values:
+- Repository chart: `image.repositoryPrefix: "<private-registry-host>/kvcs"`
+- Published Chart package: `image.registry: "<private-registry-host>/kvcs"`
+
+For authenticated pulls, create an image-pull Secret in the release namespace and reference it:
+
+```yaml
+image:
+  pullSecrets:
+    - name: kvcs-registry
+```
+
+For fully air-gapped clusters, transfer the images using the private registry's offline export/import procedure, preserving both architectures.
 
 ## Helm Chart Deployment
 
