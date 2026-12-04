@@ -1,0 +1,31 @@
+image:
+  repositoryPrefix: ghcr.io/aliyun/kvcs
+  tag: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+redis:
+  address: ""
+  existingSecret: ""
+  passwordKey: password
+
+master:
+  resources: {}
+
+node:
+  nodeSelector: {}
+  tolerations: []
+  cluster: ""
+
+nodeManager:
+  resources: {}
+
+efc:
+  resources: {}
+  storage:
+    sizeLimit: 8Gi
+  sharedMemorySize: 1Gi
+
+client:
+  enabled: false
+  resources: {}
