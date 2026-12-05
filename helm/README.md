@@ -6,7 +6,7 @@ Use the same `my-values.yaml` below with either Chart source. The examples enabl
 
 ### Helm Deployment Architecture
 
-Helm creates DaemonSets by node group, with each target node running a data-plane Pod containing EFC and Node-Manager; Master uses a Deployment with 3 replicas by default. This document enables a Client Deployment with 1 replica, with the SDK and kvcs_cli built in for acceptance testing. The SDK connects to the local EFC through UDS and shared memory; cross-node data is transmitted over TCP or optional RDMA. Each component connects directly to the operator-provided Redis; Master does not forward read/write data.
+Helm creates DaemonSets by node group, with each target node running a data-plane Pod containing EFC and Node-Manager; Master uses a Deployment with 3 replicas by default. This document enables a Client Deployment with 1 replica, with the SDK and kvcs_cli built in for acceptance testing. The SDK connects to the local EFC through UDS and shared memory; cross-node data is transmitted over TCP or optional RDMA. Master, Node-Manager, and namespace-mode SDK clients connect directly to the operator-provided Redis; EFC does not connect to Redis, and Master does not forward read/write data.
 
 ## Prerequisite Resource Preparation
 
@@ -143,7 +143,7 @@ The Chart is architecture-independent. Keep the selected source available for su
 
 1. Save my-values.yaml.
 
-Save the following minimal configuration as my-values.yaml, replacing the Redis information and disk device paths. Use `image.registry: ghcr.io/aliyun/kvcs` for the default public GHCR images, or replace it with your private mirror prefix. Settings not listed use the Chart defaults; see the appendix for the complete set of adjustable settings.
+Save the following minimal configuration as my-values.yaml, replacing the Redis information and disk device paths. Use `image.registry: ghcr.io/aliyun/kvcs` for the default public GHCR images, or replace it with your private mirror prefix. Settings not listed use the Chart defaults; see the appendix for an extended configuration example and [values.yaml](values.yaml) for the complete set of Chart settings and defaults.
 ```yaml
 cluster: pool-a
 redis:
@@ -401,11 +401,11 @@ First stop business access and back up the configuration and Redis; uninstallati
 
 ## Appendix
 
-### Full Configurable Settings
+### Extended Configuration Example
 
-The following lists the configurable settings for KVCacheStore deployment with the 0.8.0 Chart, for adjustment as needed; the minimal example in the main text is sufficient for deployment. Standard parameters use the Chart defaults, and advanced parameters use the actual defaults of the accompanying EFC; the GHCR registry, client, logging, and other settings follow the deployment choices in the main text, with differences noted in comments. Empty dictionaries and lists mean no additional rules; network interfaces, regions, and similar settings have no universal defaults and are not filled in on your behalf.
+The following is an extended configuration example for KVCacheStore deployment with the 0.8.0 Chart; it does not list every setting. See [values.yaml](values.yaml) for the complete set of Chart settings and defaults. The minimal example in the main text is sufficient for deployment. Standard parameters use the Chart defaults, and advanced parameters use the actual defaults of the accompanying EFC; the GHCR registry, client, logging, and other settings follow the deployment choices in the main text, with differences noted in comments. Empty dictionaries and lists mean no additional rules; network interfaces, regions, and similar settings have no universal defaults and are not filled in on your behalf.
 ```yaml
-# This full reference applies to 0.8.0; keep the Chart, all four component images, and SDK versions consistent.
+# This configuration example applies to 0.8.0; keep the Chart, all four component images, and SDK versions consistent.
 # The configuration contains a Redis password; do not commit it to a public repository. Replace device paths and service addresses with actual values.
 # Example cache-pool identifier; overrides the published Chart default.
 cluster: pool-a
