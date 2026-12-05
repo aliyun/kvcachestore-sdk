@@ -1,31 +1,206 @@
 image:
-  repositoryPrefix: ghcr.io/aliyun/kvcs
-  tag: ""
+  registry: ghcr.io/aliyun/kvcs
   pullPolicy: IfNotPresent
   pullSecrets: []
-
+  efc:
+    repository: kvcs-efc
+    tag: ''
+  nodeManager:
+    repository: kvcs-node-manager
+    tag: ''
+  master:
+    repository: kvcs-master
+    tag: ''
+  sdkClient:
+    repository: kvcs-sdk-client
+    tag: ''
+cluster: pool-b
+logOutput: file
+logLevel: info
 redis:
-  address: ""
-  existingSecret: ""
-  passwordKey: password
-
+  addr: ''
+  password: ''
+  db: 0
+dataPlane:
+  enabled: true
+  nodeSelector: {}
+  affinity: {}
+  priorityClassName: ''
+  podLabels: {}
+  podAnnotations: {}
+  tolerateControlPlane: true
+  tolerations: []
+  terminationGracePeriodSeconds: 60
+  ipc:
+    hostPath: true
+    socketDir: /var/run/kvcs
+    socketName: efc-grpc.sock
+    shmDir: /dev/shm
+    socketMountPath: ''
+    shmMountPath: /dev/shm
+  efc:
+    backend: disk
+    extraBackends: []
+    port: 9000
+    workerThreads: 8
+    remoteIoThreads: 4
+    shmSize: 2Gi
+    dataDir: ''
+    staleCleanupIntervalSeconds: 60
+    extraPanguFlags: {}
+    extraCpfsFlags: {}
+    grpcPort: null
+    grpcAddr: null
+    logDir: null
+    pollMs: null
+    mapSize: null
+    keyFormat: null
+    metrics:
+      addr: :9093
+      logEnabled: null
+      logIntervalSec: null
+    remote:
+      tcpNotsentLowatBytes: null
+      sessionMemBudget: null
+      streamThreshold: null
+      streamWindow: null
+      rdma:
+        enabled: null
+        netDev: null
+        ibDev: null
+        preferIpv6: null
+    localLru:
+      highWatermark: null
+      lowWatermark: null
+      emergencyWatermark: null
+      checkIntervalMs: null
+      batchSize: null
+      keyRateLimit: null
+      byteRateLimit: null
+    disk:
+      devices: []
+      init:
+        mode: ''
+        force: false
+        devices: []
+    kvcachestore:
+      mountpoints: []
+      mountFromHost: false
+      offload: true
+      mock: false
+      netType: null
+    fs:
+      dirs: []
+      readChunkSize: null
+      writeChunkSize: null
+    tmpfs:
+      capacityBytes: 0
+    securityContext:
+      privileged: true
+    ekvExistsOnBackend: true
+    extraEnv: []
+    extraVolumeMounts: []
+    resources:
+      requests:
+        cpu: '2'
+        memory: 4Gi
+      limits:
+        memory: 8Gi
+    probes:
+      enabled: true
+      startup:
+        periodSeconds: 5
+        timeoutSeconds: 3
+        failureThreshold: 120
+      readiness:
+        periodSeconds: 10
+        timeoutSeconds: 3
+        failureThreshold: 3
+      liveness:
+        periodSeconds: 10
+        timeoutSeconds: 2
+        failureThreshold: 3
+  extraVolumes: []
+  nodeManager:
+    metricsPort: 9092
+    healthPort: 9192
+    heartbeatIntervalSeconds: 5
+    gracePeriodSeconds: 30
+    gc:
+      highWatermark: 0.85
+      lowWatermark: 0.7
+      batchSize: 100
+      keyRateLimit: 5000
+      byteRateLimit: 104857600
+      checkIntervalSeconds: 10
+    tasks:
+      pollIntervalSeconds: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+    probes:
+      enabled: true
+      startup:
+        periodSeconds: 5
+        timeoutSeconds: 3
+        failureThreshold: 6
+      readiness:
+        periodSeconds: 10
+        timeoutSeconds: 3
+        failureThreshold: 3
+  groups: []
 master:
-  resources: {}
-
-node:
+  enabled: true
+  replicas: 3
+  metricsPort: 9091
+  healthPort: 9192
+  probes:
+    enabled: true
+    startup:
+      periodSeconds: 5
+      timeoutSeconds: 3
+      failureThreshold: 6
+    readiness:
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 3
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
   nodeSelector: {}
   tolerations: []
-  cluster: ""
-
-nodeManager:
-  resources: {}
-
-efc:
-  resources: {}
-  storage:
-    sizeLimit: 8Gi
-  sharedMemorySize: 1Gi
-
+monitoring:
+  enabled: true
+  path: /metrics
+  interval: 30s
+  clusterid: ''
 client:
   enabled: false
-  resources: {}
+  kind: DaemonSet
+  replicas: 1
+  group: ''
+  nodeSelector: {}
+  affinity: {}
+  tolerateControlPlane: true
+  tolerations: []
+  priorityClassName: ''
+  injectRedis: true
+  extraEnv: []
+  socketMountPath: ''
+  shmMountPath: ''
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+location:
+  region: ''
+  az: ''
+  hpnZone: ''

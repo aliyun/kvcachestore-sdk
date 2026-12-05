@@ -1,49 +1,8 @@
 # KVCacheStore Helm deployment
 
-## Deploy the Repository Chart
+The chart in `./helm` uses the same configuration keys and deployment templates as the published `kvcs-helm-chart-0.8.0.tgz` package. Both use Chart version and appVersion `0.8.0`. The repository defaults `image.registry` to `ghcr.io/aliyun/kvcs`; set that value explicitly when using the published package, or use a private mirror.
 
-The chart in `./helm` uses the public `0.8.0` GHCR images and an external Redis instance. It creates one Master Deployment, one DaemonSet containing EFC and Node-Manager, and an optional SDK Client Deployment with one replica. The Client is scheduled on a node running this release's EFC and shares its local socket and shared memory. Use Linux amd64 or arm64 nodes with IPv4 Pod networking and access to GHCR or a configured private mirror. Allow the Pods to reach Redis and each other on TCP port 22101.
-
-From the repository root, save the following as `source-values.yaml`, replacing the Redis address and the cache-node selector with values for your cluster. The example selects nodes labeled `kvcs.io/cache=enabled`; use an existing label or label the intended nodes before installing. Add `node.tolerations` for the target nodes' taints if needed.
-
-```yaml
-image:
-  repositoryPrefix: ghcr.io/aliyun/kvcs
-redis:
-  address: "<redis-host>:6379"
-node:
-  cluster: pool-a
-  nodeSelector:
-    kvcs.io/cache: enabled
-client:
-  enabled: true
-```
-
-For password-protected Redis, create a Secret in the release namespace and set `redis.existingSecret` to its name. The default key is `password`; use `redis.passwordKey` for a different key. Do not put the password in the values file or Redis address.
-
-```bash
-helm upgrade --install kvcs ./helm \
-  --namespace kvcs --create-namespace \
-  -f source-values.yaml --wait --timeout 5m
-kubectl -n kvcs rollout status deployment/kvcs-master --timeout=5m
-kubectl -n kvcs rollout status daemonset/kvcs-node --timeout=5m
-kubectl -n kvcs rollout status deployment/kvcs-client --timeout=5m
-kubectl -n kvcs exec deployment/kvcs-client -c client -- kvcs-client-smoke
-```
-
-The SDK client is enabled above for CLI and Python SDK validation; it is disabled by default. Set `client.enabled: false` when it is not needed.
-
-The filesystem cache uses a disk-backed `emptyDir` at `/var/lib/kvcs-data`. Its data survives container restarts within the same Pod, but is lost when the Pod is deleted or replaced, including during upgrades or rescheduling. This chart does not provide persistent cache storage or mount raw devices. `efc.storage.sizeLimit` limits the `emptyDir`; it does not reserve disk space or impose an EFC quota. EFC may report the capacity of the underlying node filesystem rather than this limit.
-
-When the Client is enabled, EFC and Client mount the same node-local `hostPath` directories: `/var/run/kvcs/<namespace>/<release>` for the socket and `/dev/shm/kvcs/<namespace>/<release>` for shared memory. Target nodes must have a tmpfs-backed `/dev/shm`, and cluster policy must permit these hostPath mounts. These directories are isolated by namespace and release, but are not automatically removed by Helm uninstall. Client and EFC must use the same UID. When the Client is disabled, both IPC volumes use `emptyDir`, and `efc.sharedMemorySize` limits the memory-backed shared-memory volume. With the Client enabled, that setting does not limit the hostPath; plan node shared-memory capacity and memory limits for peak concurrent transfers.
-
-Master readiness requires a successful `/readyz` response. Its liveness check accepts HTTP 200 or 503 from that endpoint because Redis unavailability returns 503; an HTTP timeout, connection failure or unexpected status can trigger a restart after six consecutive failures. It checks the health handler's responsiveness, not every Master operation.
-
-Use `source-values.yaml` for later upgrades of this chart. Its settings (`redis.address`, `image.repositoryPrefix`, `node.*`) differ from the published Chart's settings below. Do not install `./helm` with `my-values.yaml` from the next section or replace a published-package release with `./helm` in place.
-
-## Deploy the Published Chart Package
-
-The remaining sections apply only to the published `kvcs-helm-chart-0.8.0.tgz` package, using public GHCR images by default or a configured private mirror. Its disk backend, node groups and configuration schema are not features of the repository chart above.
+Use the same `my-values.yaml` below with either Chart source. The examples enable a single-replica Client Deployment; the Chart supports both Deployment and DaemonSet clients, and the Client is disabled by default.
 
 ### Helm Deployment Architecture
 
@@ -147,9 +106,7 @@ for component in efc node-manager master sdk-client; do
 done
 ```
 
-Set the mirror prefix in your values:
-- Repository chart: `image.repositoryPrefix: "<private-registry-host>/kvcs"`
-- Published Chart package: `image.registry: "<private-registry-host>/kvcs"`
+For either Chart source, set `image.registry: "<private-registry-host>/kvcs"` in your values.
 
 For authenticated pulls, create an image-pull Secret in the release namespace and reference it:
 
@@ -167,12 +124,18 @@ Version 0.8.0 is recommended for deployment.
 
 ### Prepare the Helm Chart and Registry Access
 
-1. Download the Helm Chart. This download is only the Chart archive, not a container image.
+1. Choose the Chart source. From the repository root, use the local directory:
 ```bash
-curl -fL "https://kvcachestore.oss-cn-hangzhou.aliyuncs.com/helm/kvcs-helm-chart-0.8.0.tgz" -o "kvcs-helm-chart-0.8.0.tgz"
+CHART="./helm"
 ```
 
-The Chart is architecture-independent; keep it in the current directory for the subsequent Helm commands.
+Alternatively, download the published Chart archive and use it instead. This download is only the Chart, not a container image.
+```bash
+curl -fL "https://kvcachestore.oss-cn-hangzhou.aliyuncs.com/helm/kvcs-helm-chart-0.8.0.tgz" -o "kvcs-helm-chart-0.8.0.tgz"
+CHART="./kvcs-helm-chart-0.8.0.tgz"
+```
+
+The Chart is architecture-independent. Keep the selected source available for subsequent Helm commands.
 
 2. Ensure that every target node can pull images from the configured registry. By default, set `image.registry: ghcr.io/aliyun/kvcs` in `my-values.yaml`; these public images do not require image pull secrets. For a private mirror, follow [Optional: Use a Private Registry](#optional-use-a-private-registry) and configure its prefix and pull secrets as needed.
 
@@ -224,6 +187,10 @@ dataPlane:
 ```
 
 The `client` configuration starts a Client Pod with the SDK and `kvcs_cli` built in as part of the Helm deployment, for subsequent acceptance testing. When integrating application Pods with KVCS, refer to this Client Pod's node selection, hostPath mounts, and environment variable configuration, share the Socket and shared-memory directories with the EFC on the same node, and use the same UID.
+
+The default IPC hostPaths are node-wide, not isolated by release. Different deployments on the same node must use separate socket and tmpfs-backed shared-memory directories, as well as non-conflicting host ports. Helm uninstall does not remove hostPath contents. `dataPlane.efc.shmSize` only limits shared memory when `dataPlane.ipc.hostPath` is false; the built-in Client requires hostPath sharing.
+
+The values file contains the Redis password; restrict access to it and keep it out of version control.
 
 2. Adjust according to the node configuration.
 1. Disk nodes only: remove the `diskless` group and leave the remaining configuration unchanged.
@@ -301,7 +268,7 @@ init:
 
 2、Start the precheck
 ```bash
-helm upgrade --install kvcs "./kvcs-helm-chart-0.8.0.tgz" -n kvcs -f my-values.yaml
+helm upgrade --install kvcs "$CHART" -n kvcs -f my-values.yaml
 ```
 
 Run the read-only `plan`; do not add `--wait` or `--atomic` at this stage.
@@ -339,7 +306,7 @@ init:
 
 2、Run initialization
 ```bash
-helm upgrade --install kvcs "./kvcs-helm-chart-0.8.0.tgz" -n kvcs -f my-values.yaml
+helm upgrade --install kvcs "$CHART" -n kvcs -f my-values.yaml
 ```
 
 Create or update Pods and perform initialization; the same disk on the same node must not be initialized concurrently.
@@ -362,7 +329,7 @@ Each node must report `overall_success=true`, and each disk must report `FORMATT
 
 1、Install or update the release
 ```bash
-helm upgrade --install kvcs "./kvcs-helm-chart-0.8.0.tgz" -n kvcs -f my-values.yaml --wait --timeout 15m
+helm upgrade --install kvcs "$CHART" -n kvcs -f my-values.yaml --wait --timeout 15m
 ```
 
 Start the components with the complete configuration; use mode: apply when init.devices is nonempty. Already formatted disks will not be formatted again.
@@ -413,17 +380,17 @@ Record the current revision, and back up the configuration and Redis before upgr
 
 2、Upgrade to a specified version
 ```bash
-helm upgrade kvcs "./kvcs-helm-chart-0.8.0.tgz" -n kvcs -f my-values.yaml --wait --timeout 15m
+helm upgrade kvcs "$CHART" -n kvcs -f my-values.yaml --wait --timeout 15m
 ```
 
-Before upgrading, follow “Prepare the Helm Chart and GHCR Access” to download the target-version Chart and confirm that the four matching component image tags are available on GHCR. Change the example version 0.8.0 in the upgrade command and the four image tags in the configuration to the same target version; keep `image.registry: ghcr.io/aliyun/kvcs`. If retaining the initialization configuration, keep mode: apply; disks with existing USSFS skip formatting. Access will be interrupted while the data plane is recreated; rerun “Verify the Deployment” after upgrading.
+Before upgrading, follow “Prepare the Helm Chart and Registry Access” to download the target-version Chart and set `CHART` to that archive, or check out the target version and set `CHART="./helm"`. Update the four component image tags in the configuration to the same target version and confirm they are available from the configured public or private registry. If retaining the initialization configuration, keep mode: apply; disks with existing USSFS skip formatting. Access will be interrupted while the data plane is recreated; rerun “Verify the Deployment” after upgrading.
 
 3、Roll back as needed
 ```bash
 helm rollback kvcs "<target revision>" -n kvcs --wait --timeout 15m
 ```
 
-First confirm that GHCR still serves the images corresponding to the target revision and that the old version is compatible with the SDK, disks, and metadata; Helm rollback does not restore Redis data or disk formats.
+First confirm that the configured registry still serves the images corresponding to the target revision and that the old version is compatible with the SDK, disks, and metadata; Helm rollback does not restore Redis data or disk formats.
 
 4、Uninstall
 ```bash
@@ -451,7 +418,7 @@ redis:
   db: 0                         # Redis DB number used by Master / Node-Manager.
 
 image:
-  registry: ghcr.io/aliyun/kvcs # Public GHCR images; the Chart defaults to empty, meaning no registry prefix.
+  registry: ghcr.io/aliyun/kvcs # Repository default; the published archive defaults to no registry prefix.
   pullPolicy: IfNotPresent      # Existing images are reused; set to Always to check GHCR on each start.
   pullSecrets: []               # Public GHCR images do not require pull secrets.
   efc:

@@ -1,6 +1,10 @@
 apiVersion: v2
-name: kvcs-helm-chart
+appVersion: 0.8.0
 description: Deploy KVCacheStore on Kubernetes.
+keywords:
+- kvcache
+- llm-inference
+- storage
+name: kvcs-helm-chart
 type: application
 version: 0.8.0
-appVersion: "0.8.0"

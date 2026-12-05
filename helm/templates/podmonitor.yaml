@@ -1,0 +1,72 @@
+{{- if .Values.monitoring.enabled }}
+{{- $mon := .Values.monitoring }}
+{{- $clusterid := required "monitoring.clusterid is required when monitoring.enabled=true (match the host deployment dashboard's clusterid)" $mon.clusterid }}
+{{- if .Values.master.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ .Release.Name }}-master
+  labels:
+    {{- include "kvcs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: master
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: master
+  podMetricsEndpoints:
+    - port: metrics
+      path: {{ $mon.path }}
+      interval: {{ $mon.interval }}
+      relabelings:
+        - action: keep
+          sourceLabels: [__meta_kubernetes_pod_phase]
+          regex: Running
+        - action: replace
+          targetLabel: clusterid
+          replacement: {{ $clusterid | quote }}
+{{- end }}
+{{- if .Values.dataPlane.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ .Release.Name }}-node
+  labels:
+    {{- include "kvcs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: data-plane
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: data-plane
+  podMetricsEndpoints:
+    - port: nm-metrics
+      path: {{ $mon.path }}
+      interval: {{ $mon.interval }}
+      relabelings:
+        - action: keep
+          sourceLabels: [__meta_kubernetes_pod_phase]
+          regex: Running
+        - action: replace
+          targetLabel: clusterid
+          replacement: {{ $clusterid | quote }}
+    {{- if .Values.dataPlane.efc.metrics.addr }}
+    - port: efc-metrics
+      path: {{ $mon.path }}
+      interval: {{ $mon.interval }}
+      relabelings:
+        - action: keep
+          sourceLabels: [__meta_kubernetes_pod_phase]
+          regex: Running
+        - action: replace
+          targetLabel: clusterid
+          replacement: {{ $clusterid | quote }}
+    {{- end }}
+{{- end }}
+{{- end }}

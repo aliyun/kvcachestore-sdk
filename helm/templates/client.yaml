@@ -1,63 +1,126 @@
 {{- if .Values.client.enabled }}
-{{- $client := dict "root" . "component" "client" -}}
-{{- $node := dict "root" . "component" "node" -}}
+{{- $c := .Values.client -}}
+{{- $base := omit .Values.dataPlane "groups" -}}
+{{- $groups := .Values.dataPlane.groups | default list -}}
+{{- $ctx := $base -}}
+{{- if $c.group -}}
+{{- $found := false -}}
+{{- range $g := $groups -}}
+{{- if eq ($g.name | default "") $c.group -}}
+{{- $ctx = mergeOverwrite (deepCopy $base) (deepCopy $g) -}}
+{{- $found = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $found -}}
+{{ fail (printf "client.group=%s does not exist in dataPlane.groups" $c.group) }}
+{{- end -}}
+{{- else if gt (len $groups) 1 -}}
+{{ fail "client.group is required when dataPlane.groups has multiple groups (selects the socket directory and placement)" }}
+{{- else if eq (len $groups) 1 -}}
+{{- $ctx = mergeOverwrite (deepCopy $base) (deepCopy (index $groups 0)) -}}
+{{- end -}}
+{{- $ipc := $ctx.ipc -}}
+{{- if not $ipc.hostPath -}}
+{{ fail "client.enabled=true requires dataPlane.ipc.hostPath=true: emptyDir sockets and shared memory are visible only within the data-plane Pod and cannot be mounted by client Pods" }}
+{{- end -}}
+{{- $socketMount := $c.socketMountPath | default ($ipc.socketMountPath | default $ipc.socketDir) -}}
+{{- $shmMount := $c.shmMountPath | default ($ipc.shmMountPath | default $ipc.shmDir) -}}
+{{- range $f := list "socketMountPath" "shmMountPath" -}}
+{{- $v := get $c $f -}}
+{{- if and $v (not (hasPrefix "/" $v)) -}}
+{{ fail (printf "client.%s=%s must be an absolute path" $f $v) }}
+{{- end -}}
+{{- end -}}
+{{- $socket := printf "%s/%s" $socketMount $ipc.socketName -}}
+{{- $suffix := ternary (printf "-%s" $c.group) "" (ne $c.group "") -}}
+{{- if not (has $c.kind (list "DaemonSet" "Deployment")) -}}
+{{ fail (printf "client.kind=%s is unsupported (supported: DaemonSet / Deployment)" $c.kind) }}
+{{- end -}}
+{{- $sel := $c.nodeSelector | default $ctx.nodeSelector }}
+---
 apiVersion: apps/v1
-kind: Deployment
+kind: {{ $c.kind }}
 metadata:
-  name: {{ .Release.Name }}-client
+  name: {{ .Release.Name }}-client{{ $suffix }}
+  labels:
+    {{- include "kvcs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: client
 spec:
-  replicas: 1
+  {{- if eq $c.kind "Deployment" }}
+  replicas: {{ $c.replicas }}
+  {{- end }}
   selector:
     matchLabels:
-      {{- include "kvcs.selector" $client | nindent 6 }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: client
   template:
     metadata:
       labels:
-        {{- include "kvcs.selector" $client | nindent 8 }}
+        {{- include "kvcs.labels" . | nindent 8 }}
+        app.kubernetes.io/component: client
     spec:
-      automountServiceAccountToken: false
-      {{- with .Values.node.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.node.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      affinity:
-        podAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  {{- include "kvcs.selector" $node | nindent 18 }}
-              topologyKey: kubernetes.io/hostname
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with $c.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with $sel }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $c.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if or $c.tolerateControlPlane $c.tolerations }}
+      tolerations:
+        {{- if $c.tolerateControlPlane }}
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        {{- end }}
+        {{- with $c.tolerations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
       containers:
         - name: client
-          image: {{ include "kvcs.image" (dict "root" . "component" "sdk-client") | quote }}
+          image: {{ include "kvcs.image" (dict "img" .Values.image.sdkClient "root" $) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            runAsUser: 0
           env:
-            {{- include "kvcs.redisEnv" (dict "root" . "addressEnv" "KVCS_REDIS") | nindent 12 }}
-          readinessProbe:
-            exec:
-              command: ["sh", "-ec", "test -S /var/run/kvcs/efc-grpc.sock"]
-          resources:
-            {{- toYaml .Values.client.resources | nindent 12 }}
+            - name: KVCS_GRPC_SOCKET
+              value: {{ $socket | quote }}
+            - name: KVCS_SHM_DIR
+              value: {{ $shmMount | quote }}
+            - name: KVCS_SKIP_SHM_CHECK
+              value: "1"
+            {{- if $c.injectRedis }}
+            - name: KVCS_REDIS
+              value: {{ .Values.redis.addr | quote }}
+            - name: KVCS_REDIS_PASSWORD
+              value: {{ .Values.redis.password | quote }}
+            {{- end }}
+            {{- with $c.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           volumeMounts:
-            - name: socket
-              mountPath: /var/run/kvcs
-            - name: shm
-              mountPath: /dev/shm
+            - name: kvcs-run
+              mountPath: {{ $socketMount }}
+            - name: dev-shm
+              mountPath: {{ $shmMount }}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
       volumes:
-        - name: socket
+        - name: kvcs-run
           hostPath:
-            path: {{ printf "/var/run/kvcs/%s/%s" .Release.Namespace .Release.Name | quote }}
+            path: {{ $ipc.socketDir }}
             type: Directory
-        - name: shm
+        - name: dev-shm
           hostPath:
-            path: {{ printf "/dev/shm/kvcs/%s/%s" .Release.Namespace .Release.Name | quote }}
+            path: {{ $ipc.shmDir }}
             type: Directory
 {{- end }}

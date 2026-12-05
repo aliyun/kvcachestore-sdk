@@ -1,0 +1,444 @@
+{{- if .Values.dataPlane.enabled }}
+{{- include "kvcs.validateGroups" . -}}
+{{- include "kvcs.validateRedis" . -}}
+{{- $base := omit .Values.dataPlane "groups" -}}
+{{- $groups := .Values.dataPlane.groups | default (list dict) -}}
+{{- range $gi, $g := $groups }}
+{{- $ctx := mergeOverwrite (deepCopy $base) (deepCopy $g) -}}
+{{- $name := $g.name | default "" -}}
+{{- $suffix := ternary (printf "-%s" $name) "" (ne $name "") -}}
+{{- $efc := $ctx.efc -}}
+{{- $ipc := $ctx.ipc -}}
+{{- $socketMount := $ipc.socketMountPath | default $ipc.socketDir -}}
+{{- $shmMount := $ipc.shmMountPath | default $ipc.shmDir -}}
+{{- $socket := printf "%s/%s" $socketMount $ipc.socketName -}}
+{{- $diskInitConfig := $efc.disk.init | default dict -}}
+{{- $diskInitDevices := $diskInitConfig.devices | default list -}}
+{{- $diskInit := and (eq $efc.backend "disk") (not (empty $diskInitDevices)) -}}
+{{- include "kvcs.validateBackend" (dict "efc" $efc "group" $name "overrides" $g) }}
+{{- include "kvcs.validateIpc" (dict "root" $ "ctx" $ctx "group" $name) }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $.Release.Name }}-node{{ $suffix }}
+  labels:
+    {{- include "kvcs.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: data-plane
+    {{- if $name }}
+    kvcachestore.alibabacloud.com/group: {{ $name }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: data-plane
+      {{- if $name }}
+      kvcachestore.alibabacloud.com/group: {{ $name }}
+      {{- end }}
+  template:
+    metadata:
+      labels:
+        {{- include "kvcs.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: data-plane
+        {{- if $name }}
+        kvcachestore.alibabacloud.com/group: {{ $name }}
+        {{- end }}
+        {{- with $ctx.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $ctx.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- if $diskInit }}
+      hostPID: true
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $ctx.terminationGracePeriodSeconds }}
+      {{- with $.Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $ctx.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with $ctx.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $ctx.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if or $ctx.tolerateControlPlane $ctx.tolerations }}
+      tolerations:
+        {{- if $ctx.tolerateControlPlane }}
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        {{- end }}
+        {{- with $ctx.tolerations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      {{- if $diskInit }}
+      initContainers:
+        - name: disk-init
+          image: {{ include "kvcs.image" (dict "img" $.Values.image.efc "root" $) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command:
+            - kvcs-disk-init
+            - --mode={{ $diskInitConfig.mode }}
+            {{- if $diskInitConfig.force }}
+            - --force
+            {{- end }}
+            - --report-dir=/var/lib/kvcs-disk-init
+            {{- range $i, $_ := $diskInitDevices }}
+            - /dev/kvcs-init-disk{{ add1 $i }}
+            {{- end }}
+          securityContext:
+            privileged: true
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
+          volumeMounts:
+            {{- range $i, $_ := $diskInitDevices }}
+            - name: init-disk{{ add1 $i }}
+              mountPath: /dev/kvcs-init-disk{{ add1 $i }}
+            {{- end }}
+            - name: kvcs-disk-init-report
+              mountPath: /var/lib/kvcs-disk-init
+          resources:
+            {{- toYaml $efc.resources | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: efc
+          image: {{ include "kvcs.image" (dict "img" $.Values.image.efc "root" $) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- if and $.Values.monitoring.enabled $efc.metrics.addr }}
+          ports:
+            - name: efc-metrics
+              containerPort: {{ splitList ":" $efc.metrics.addr | last | int }}
+          {{- end }}
+          securityContext:
+            {{- toYaml $efc.securityContext | nindent 12 }}
+          env:
+            - name: HOST_IP
+              valueFrom:
+                fieldRef: {fieldPath: status.hostIP}
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
+            - name: KVCS_BACKEND
+              value: {{ $efc.backend | quote }}
+            {{- if eq $efc.backend "disk" }}
+            {{- $diskAliases := list }}
+            {{- range $i, $_ := $efc.disk.devices }}
+            {{- $diskAliases = append $diskAliases (printf "/dev/kvcs-disk%d" (add1 $i)) }}
+            {{- end }}
+            - name: KVCS_DISKS
+              value: {{ join "," $diskAliases | quote }}
+            {{- end }}
+            - name: KVCS_NODE_ID
+              value: "$(HOST_IP):{{ $efc.port }}"
+            - name: KVCS_GRPC_SOCKET
+              value: {{ $socket | quote }}
+            - name: KVCS_MOUNT_UUID
+              value: "$(NODE_NAME)"
+            - name: KVCS_SHM_DIR
+              value: {{ $shmMount | quote }}
+            - name: KVCS_SKIP_SHM_CHECK
+              value: "1"
+            - name: KVCS_STALE_CLEANUP_INTERVAL
+              value: {{ $efc.staleCleanupIntervalSeconds | int64 | quote }}
+            - name: KVCS_WORKER_THREADS
+              value: {{ $efc.workerThreads | quote }}
+            - name: KVCS_REMOTE_IO_THREADS
+              value: {{ $efc.remoteIoThreads | quote }}
+            - name: KVCS_LOG_LEVEL
+              value: {{ $.Values.logLevel | quote }}
+            - name: KVCS_LOG_OUTPUT
+              value: {{ $.Values.logOutput | quote }}
+            {{- with $efc.dataDir }}
+            - name: KVCS_DATA_DIR
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if eq $efc.backend "tmpfs" }}
+            - name: KVCS_CAPACITY_BYTES
+              value: {{ $efc.tmpfs.capacityBytes | int64 | quote }}
+            {{- end }}
+            {{- if eq $efc.backend "fs" }}
+            - name: KVCS_FS_DIRS
+              value: {{ join "," $efc.fs.dirs | quote }}
+            {{- end }}
+            {{- if $efc.extraBackends }}
+            - name: KVCS_EXTRA_BACKENDS
+              value: {{ join "," $efc.extraBackends | quote }}
+            {{- end }}
+            {{- if include "kvcs.usesKvcachestore" $efc }}
+            {{- $mps := list }}
+            {{- range $mp := $efc.kvcachestore.mountpoints }}
+            {{- $mps = append $mps (dict "mountPointID" $mp.mountpoint) }}
+            {{- end }}
+            - name: KVCS_MOUNTPOINTS_JSON
+              value: {{ dict "mountPoints" $mps | toJson | quote }}
+            - name: KVCS_KVCACHESTORE_MOCK
+              value: {{ $efc.kvcachestore.mock | quote }}
+            - name: KVCS_OFFLOAD_TO_KVCACHESTORE
+              value: {{ $efc.kvcachestore.offload | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.grpcPort) }}
+            - name: KVCS_GRPC_PORT
+              value: {{ $efc.grpcPort | int64 | quote }}
+            {{- end }}
+            {{- with $efc.grpcAddr }}
+            - name: KVCS_GRPC_ADDR
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $efc.logDir }}
+            - name: KVCS_LOG_DIR
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.pollMs) }}
+            - name: KVCS_POLL_MS
+              value: {{ $efc.pollMs | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.mapSize) }}
+            - name: KVCS_MAP_SIZE
+              value: {{ $efc.mapSize | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.keyFormat) }}
+            - name: KVCS_KEY_FORMAT
+              value: {{ $efc.keyFormat | int64 | quote }}
+            {{- end }}
+            {{- with $efc.metrics.addr }}
+            - name: KVCS_METRICS_ADDR
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.metrics.logEnabled) }}
+            - name: KVCS_METRICS_LOG_ENABLED
+              value: {{ $efc.metrics.logEnabled | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.metrics.logIntervalSec) }}
+            - name: KVCS_METRICS_LOG_INTERVAL_SEC
+              value: {{ $efc.metrics.logIntervalSec | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.remote.tcpNotsentLowatBytes) }}
+            - name: KVCS_REMOTE_TCP_NOTSENT_LOWAT_BYTES
+              value: {{ $efc.remote.tcpNotsentLowatBytes | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.remote.sessionMemBudget) }}
+            - name: KVCS_REMOTE_SESSION_MEM_BUDGET
+              value: {{ $efc.remote.sessionMemBudget | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.remote.streamThreshold) }}
+            - name: KVCS_REMOTE_STREAM_THRESHOLD
+              value: {{ $efc.remote.streamThreshold | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.remote.streamWindow) }}
+            - name: KVCS_REMOTE_STREAM_WINDOW
+              value: {{ $efc.remote.streamWindow | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.remote.rdma.enabled) }}
+            - name: KVCS_REMOTE_RDMA
+              value: {{ $efc.remote.rdma.enabled | quote }}
+            {{- end }}
+            {{- with $efc.remote.rdma.netDev }}
+            - name: KVCS_REMOTE_RDMA_NET_DEV
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $efc.remote.rdma.ibDev }}
+            - name: KVCS_REMOTE_RDMA_IB_DEV
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.remote.rdma.preferIpv6) }}
+            - name: KVCS_REMOTE_RDMA_PREFER_IPV6
+              value: {{ $efc.remote.rdma.preferIpv6 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.fs.readChunkSize) }}
+            - name: KVCS_FS_READ_CHUNK_SIZE
+              value: {{ $efc.fs.readChunkSize | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.fs.writeChunkSize) }}
+            - name: KVCS_FS_WRITE_CHUNK_SIZE
+              value: {{ $efc.fs.writeChunkSize | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.kvcachestore.netType) }}
+            - name: KVCS_KVCACHESTORE_NET_TYPE
+              value: {{ $efc.kvcachestore.netType | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.localLru.highWatermark) }}
+            - name: KVCS_LOCAL_LRU_HIGH_WATERMARK
+              value: {{ $efc.localLru.highWatermark | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.localLru.lowWatermark) }}
+            - name: KVCS_LOCAL_LRU_LOW_WATERMARK
+              value: {{ $efc.localLru.lowWatermark | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.localLru.emergencyWatermark) }}
+            - name: KVCS_LOCAL_LRU_EMERGENCY_WATERMARK
+              value: {{ $efc.localLru.emergencyWatermark | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.localLru.checkIntervalMs) }}
+            - name: KVCS_LOCAL_LRU_CHECK_INTERVAL_MS
+              value: {{ $efc.localLru.checkIntervalMs | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.localLru.batchSize) }}
+            - name: KVCS_LOCAL_LRU_BATCH_SIZE
+              value: {{ $efc.localLru.batchSize | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.localLru.keyRateLimit) }}
+            - name: KVCS_LOCAL_LRU_KEY_RATE_LIMIT
+              value: {{ $efc.localLru.keyRateLimit | int64 | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.localLru.byteRateLimit) }}
+            - name: KVCS_LOCAL_LRU_BYTE_RATE_LIMIT
+              value: {{ $efc.localLru.byteRateLimit | int64 | quote }}
+            {{- end }}
+            {{- with $efc.extraPanguFlags }}
+            - name: KVCS_EXTRA_PANGU_FLAGS_JSON
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- with $efc.extraCpfsFlags }}
+            - name: KVCS_EXTRA_CPFS_FLAGS_JSON
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $efc.ekvExistsOnBackend) }}
+            - name: KVCS_EKV_EXISTS_ON_BACKEND
+              value: {{ $efc.ekvExistsOnBackend | quote }}
+            {{- end }}
+            {{- with $efc.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: kvcs-run
+              mountPath: {{ $socketMount }}
+            - name: dev-shm
+              mountPath: {{ $shmMount }}
+            {{- if eq $efc.backend "disk" }}
+            {{- range $i, $dev := $efc.disk.devices }}
+            - name: nvme-disk{{ add1 $i }}
+              mountPath: /dev/kvcs-disk{{ add1 $i }}
+            {{- end }}
+            {{- end }}
+            {{- if and (include "kvcs.usesKvcachestore" $efc) $efc.kvcachestore.mountFromHost }}
+            {{- range $mp := $efc.kvcachestore.mountpoints }}
+            - name: kvcs-mp{{ $mp.index }}
+              mountPath: {{ $mp.mountpoint }}
+              mountPropagation: HostToContainer
+            {{- end }}
+            {{- end }}
+            {{- with $efc.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml $efc.resources | nindent 12 }}
+          {{- if $efc.probes.enabled }}
+          {{- $udsCheck := printf "import socket,sys; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); sys.exit(s.connect_ex('%s'))" $socket }}
+          startupProbe:
+            exec:
+              command: ["python3", "-c", {{ $udsCheck | quote }}]
+            periodSeconds: {{ $efc.probes.startup.periodSeconds }}
+            timeoutSeconds: {{ $efc.probes.startup.timeoutSeconds }}
+            failureThreshold: {{ $efc.probes.startup.failureThreshold }}
+          readinessProbe:
+            exec:
+              command: ["python3", "-c", {{ $udsCheck | quote }}]
+            periodSeconds: {{ $efc.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ $efc.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ $efc.probes.readiness.failureThreshold }}
+          livenessProbe:
+            exec:
+              command: ["pidof", "kvcs_efc_server"]
+            periodSeconds: {{ $efc.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ $efc.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ $efc.probes.liveness.failureThreshold }}
+          {{- end }}
+        - name: node-manager
+          image: {{ include "kvcs.image" (dict "img" $.Values.image.nodeManager "root" $) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          env:
+            {{- include "kvcs.nodemanagerEnv" (dict "root" $ "ctx" $ctx) | nindent 12 }}
+          {{- if $.Values.monitoring.enabled }}
+          ports:
+            - name: nm-metrics
+              containerPort: {{ $ctx.nodeManager.metricsPort }}
+            - name: nm-health
+              containerPort: {{ $ctx.nodeManager.healthPort }}
+          {{- end }}
+          volumeMounts:
+            - name: kvcs-run
+              mountPath: {{ $socketMount }}
+          resources:
+            {{- toYaml $ctx.nodeManager.resources | nindent 12 }}
+          {{- if $ctx.nodeManager.probes.enabled }}
+          startupProbe:
+            exec:
+              command: ["pidof", "kvcs-node-manager"]
+            periodSeconds: {{ $ctx.nodeManager.probes.startup.periodSeconds }}
+            timeoutSeconds: {{ $ctx.nodeManager.probes.startup.timeoutSeconds }}
+            failureThreshold: {{ $ctx.nodeManager.probes.startup.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: {{ $ctx.nodeManager.healthPort }}
+            periodSeconds: {{ $ctx.nodeManager.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ $ctx.nodeManager.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ $ctx.nodeManager.probes.readiness.failureThreshold }}
+          {{- end }}
+      volumes:
+        - name: kvcs-run
+          {{- if $ipc.hostPath }}
+          hostPath:
+            path: {{ $ipc.socketDir }}
+            type: DirectoryOrCreate
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: dev-shm
+          {{- if $ipc.hostPath }}
+          hostPath:
+            path: {{ $ipc.shmDir }}
+            type: Directory
+          {{- else }}
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ $efc.shmSize }}
+          {{- end }}
+        {{- if eq $efc.backend "disk" }}
+        {{- range $i, $dev := $efc.disk.devices }}
+        - name: nvme-disk{{ add1 $i }}
+          hostPath:
+            path: {{ $dev }}
+            type: BlockDevice
+        {{- end }}
+        {{- end }}
+        {{- if $diskInit }}
+        {{- range $i, $dev := $diskInitDevices }}
+        - name: init-disk{{ add1 $i }}
+          hostPath:
+            path: {{ $dev }}
+            type: BlockDevice
+        {{- end }}
+        - name: kvcs-disk-init-report
+          hostPath:
+            path: /var/lib/kvcs-disk-init
+            type: DirectoryOrCreate
+        {{- end }}
+        {{- if and (include "kvcs.usesKvcachestore" $efc) $efc.kvcachestore.mountFromHost }}
+        {{- range $mp := $efc.kvcachestore.mountpoints }}
+        - name: kvcs-mp{{ $mp.index }}
+          hostPath:
+            path: {{ $mp.mountpoint }}
+            type: Directory
+        {{- end }}
+        {{- end }}
+        {{- with $ctx.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}
+{{- end }}

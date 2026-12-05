@@ -59,6 +59,7 @@ jobs:
       - name: Validate chart
         run: |
           python3 - <<'PY'
+          import copy
           import pathlib
           import subprocess
           import tempfile
@@ -67,72 +68,259 @@ jobs:
           chart = pathlib.Path('helm')
           version = pathlib.Path('VERSION').read_text().strip()
           metadata = yaml.safe_load((chart / 'Chart.yaml').read_text())
+          defaults = yaml.safe_load((chart / 'values.yaml').read_text())
           assert metadata['version'] == metadata['appVersion'] == version
-          assert yaml.safe_load((chart / 'values.yaml').read_text())['client']['enabled'] is False
+          assert defaults['image']['registry'] == 'ghcr.io/aliyun/kvcs'
+          assert defaults['dataPlane']['enabled'] is True
+          assert defaults['master']['replicas'] == 3
+          assert defaults['client']['enabled'] is False
 
-          def render(source, options, release='kvcs', namespace='kvcs-ci'):
+          def merge(base, overrides):
+              result = copy.deepcopy(base)
+              for key, value in overrides.items():
+                  result[key] = merge(result.get(key, {}), value) if isinstance(value, dict) else copy.deepcopy(value)
+              return result
+
+          def render(source, values):
               result = subprocess.check_output([
-                  'helm', 'template', release, str(source), '--namespace', namespace,
-                  '--set', 'redis.address=redis.example:6379', *options,
+                  'helm', 'template', 'kvcs', str(source), '--namespace', 'kvcs-ci',
+                  '--values', str(values),
               ], text=True)
-              return {(doc['kind'], doc['metadata']['name']): doc
-                      for doc in yaml.safe_load_all(result) if doc}
+              # Compare Kubernetes resources, not Helm NOTES output.
+              resources = [doc for doc in yaml.safe_load_all(result) if doc]
+              docs = {(doc['kind'], doc['metadata']['name']): doc for doc in resources}
+              assert len(docs) == len(resources)
+              return docs
+
+          def env(container):
+              return {item['name']: item for item in container['env']}
+
+          def volumes(pod):
+              return {item['name']: item for item in pod['volumes']}
+
+          def mounts(container):
+              return {item['name']: item['mountPath'] for item in container['volumeMounts']}
+
+          # Dummy disk paths, including plan/apply initialization, are render-only; never deploy these cases.
+          base = {
+              'monitoring': {'enabled': False},
+              'redis': {'addr': 'redis.example:6379'},
+              'cluster': 'pool-a',
+              'dataPlane': {
+                  'nodeSelector': {'kvcs.io/cache': 'enabled'},
+                  'efc': {'backend': 'disk', 'disk': {'devices': ['/dev/ci-disk']}},
+              },
+              'client': {'enabled': False},
+          }
+          deployment = copy.deepcopy(base)
+          deployment['client'] = {'enabled': True, 'kind': 'Deployment', 'replicas': 1}
+          filesystem = copy.deepcopy(deployment)
+          filesystem['dataPlane']['efc'] = {
+              'backend': 'fs', 'fs': {'dirs': ['/var/lib/kvcs-data']},
+              'extraVolumeMounts': [{'name': 'kvcs-data', 'mountPath': '/var/lib/kvcs-data'}],
+          }
+          filesystem['dataPlane']['extraVolumes'] = [
+              {'name': 'kvcs-data', 'emptyDir': {'sizeLimit': '256Mi'}},
+          ]
+          grouped = copy.deepcopy(deployment)
+          grouped['dataPlane']['groups'] = [
+              {'name': 'disk', 'nodeSelector': {'kvcs.io/tier': 'disk'},
+               'efc': {'backend': 'disk', 'disk': {'devices': ['/dev/ci-disk']}}},
+              {'name': 'diskless', 'nodeSelector': {'kvcs.io/tier': 'diskless'},
+               'efc': {'backend': 'diskless'}},
+          ]
+          grouped['client']['group'] = 'disk'
+          grouped['image'] = {
+              'registry': 'registry.example/kvcs', 'pullSecrets': [{'name': 'registry-auth'}],
+              'efc': {'repository': 'custom-efc', 'tag': 'efc-ci'},
+              'nodeManager': {'repository': 'custom-node-manager', 'tag': 'nm-ci'},
+              'master': {'repository': 'custom-master', 'tag': 'master-ci'},
+              'sdkClient': {'repository': 'custom-sdk-client', 'tag': 'client-ci'},
+          }
+          grouped['redis'].update({'password': 'ci-password', 'db': 7})
+          grouped['master'] = {'replicas': 2}
+          daemonset = copy.deepcopy(deployment)
+          daemonset['client']['kind'] = 'DaemonSet'
+          monitoring = copy.deepcopy(deployment)
+          monitoring['monitoring'] = {'enabled': True, 'clusterid': 'ci-cluster'}
+          disk_init_plan = copy.deepcopy(base)
+          disk_init_plan['dataPlane']['efc']['disk']['init'] = {
+              'mode': 'plan', 'force': False, 'devices': ['/dev/ci-disk', '/dev/ci-disk2'],
+          }
+          disk_init_apply = copy.deepcopy(disk_init_plan)
+          disk_init_apply['dataPlane']['efc']['disk']['init']['mode'] = 'apply'
+          custom_ipc = copy.deepcopy(deployment)
+          custom_ipc['dataPlane']['ipc'] = {
+              'socketDir': '/var/run/kvcs-ci', 'shmDir': '/dev/shm/kvcs-ci',
+              'socketMountPath': '/var/run/kvcs', 'shmMountPath': '/dev/shm',
+          }
+          rdma = copy.deepcopy(deployment)
+          rdma['dataPlane']['efc']['remote'] = {'rdma': {
+              'enabled': True, 'netDev': 'ci-rdma0', 'ibDev': 'mlx5_ci', 'preferIpv6': False,
+          }}
+          cases = {'disk': base, 'disk-client': deployment, 'fs-client': filesystem,
+                   'groups-private': grouped, 'client-daemonset': daemonset, 'monitoring': monitoring,
+                   'disk-init-plan': disk_init_plan, 'disk-init-apply': disk_init_apply,
+                   'custom-ipc': custom_ipc, 'rdma': rdma}
 
           with tempfile.TemporaryDirectory() as output:
               subprocess.run(['helm', 'package', str(chart), '--destination', output], check=True)
               package = pathlib.Path(output) / f"{metadata['name']}-{version}.tgz"
               packaged = yaml.safe_load(subprocess.check_output(['helm', 'show', 'chart', str(package)], text=True))
-              assert packaged['version'] == packaged['appVersion'] == version
-              for enabled, mirror in ((False, False), (True, False), (True, True)):
-                  options = ['--set', f'client.enabled={str(enabled).lower()}']
-                  prefix = 'ghcr.io/aliyun/kvcs'
-                  if mirror:
-                      prefix = 'registry.example/kvcs'
-                      options += [
-                          '--set', f'image.repositoryPrefix={prefix}',
-                          '--set', 'image.pullSecrets[0].name=registry-auth',
-                          '--set', 'redis.existingSecret=redis-auth',
-                          '--set', 'redis.passwordKey=secret-key',
-                          '--set', r'node.nodeSelector.kubernetes\.io/hostname=cache-node',
-                          '--set', 'node.tolerations[0].key=node-role.kubernetes.io/control-plane',
-                          '--set', 'node.tolerations[0].operator=Exists',
-                          '--set', 'node.tolerations[0].effect=NoSchedule',
-                      ]
-                  subprocess.run(['helm', 'lint', str(chart), '--strict', '--set', 'redis.address=redis.example:6379', *options], check=True)
-                  docs = render(chart, options)
-                  assert docs == render(package, options)
-                  assert len(docs) == (4 if enabled else 3)
-                  node = docs['DaemonSet', 'kvcs-node']['spec']['template']['spec']
-                  assert [c['name'] for c in node['containers']] == ['efc', 'node-manager']
-                  volumes = {v['name']: v for v in node['volumes']}
-                  assert 'emptyDir' in volumes['data']
-                  expected = {f'{prefix}/kvcs-{component}:{version}'
-                              for component in ('efc', 'node-manager', 'master')}
+              assert packaged == metadata
+              assert yaml.safe_load(subprocess.check_output(['helm', 'show', 'values', str(package)], text=True)) == defaults
+              for name, config in cases.items():
+                  values = pathlib.Path(output) / f'{name}.yaml'
+                  values.write_text(yaml.safe_dump(config))
+                  for source in (chart, package):
+                      subprocess.run(['helm', 'lint', str(source), '--strict', '--values', str(values)], check=True)
+                  docs = render(chart, values)
+                  assert docs == render(package, values)
+                  workloads = {key: doc for key, doc in docs.items() if key[0] in ('Deployment', 'DaemonSet')}
+                  groups = config['dataPlane'].get('groups') or [{}]
+                  enabled = config['client']['enabled']
+                  assert len(workloads) == 1 + len(groups) + int(enabled)
+                  master = docs['Deployment', 'kvcs-master']
+                  assert master['spec']['replicas'] == config.get('master', {}).get('replicas', 3)
+                  image_config = config.get('image', {})
+                  registry = image_config.get('registry', defaults['image']['registry'])
+                  component_keys = {'efc': 'efc', 'node-manager': 'nodeManager',
+                                    'master': 'master', 'client': 'sdkClient'}
+                  redis = {**defaults['redis'], **config['redis']}
+                  for doc in workloads.values():
+                      pod = doc['spec']['template']['spec']
+                      assert pod.get('imagePullSecrets', []) == image_config.get('pullSecrets', [])
+                      for container in pod['containers']:
+                          key = component_keys[container['name']]
+                          image = {**defaults['image'][key], **image_config.get(key, {})}
+                          prefix = f'{registry}/' if registry else ''
+                          assert container['image'] == f"{prefix}{image['repository']}:{image['tag'] or version}"
+                          variables = env(container)
+                          if container['name'] in ('master', 'node-manager'):
+                              for suffix, field in (('ADDR', 'addr'), ('PASSWORD', 'password'), ('DB', 'db')):
+                                  assert variables[f'KVCS_REDIS_{suffix}']['value'] == str(redis[field])
+                          elif container['name'] == 'client':
+                              assert variables['KVCS_REDIS']['value'] == redis['addr']
+                              assert variables['KVCS_REDIS_PASSWORD']['value'] == redis['password']
+                  nodes = {}
+                  for group in groups:
+                      group_name = group.get('name', '')
+                      suffix = f'-{group_name}' if group_name else ''
+                      node = docs['DaemonSet', f'kvcs-node{suffix}']
+                      selector = node['spec']['selector']['matchLabels']
+                      assert selector['app.kubernetes.io/component'] == 'data-plane'
+                      assert selector['app.kubernetes.io/instance'] == 'kvcs'
+                      assert all(node['spec']['template']['metadata']['labels'][k] == v for k, v in selector.items())
+                      if group_name:
+                          assert selector['kvcachestore.alibabacloud.com/group'] == group_name
+                      pod = node['spec']['template']['spec']
+                      nodes[group_name] = pod
+                      resolved = merge(merge(defaults['dataPlane'], config['dataPlane']), group)
+                      assert pod['nodeSelector'] == resolved['nodeSelector']
+                      assert pod['hostNetwork'] is True and pod['dnsPolicy'] == 'ClusterFirstWithHostNet'
+                      backend = resolved['efc']['backend']
+                      init_config = resolved['efc']['disk']['init']
+                      init_enabled = backend == 'disk' and bool(init_config['devices'])
+                      assert pod.get('hostPID', False) is init_enabled
+                      assert len(pod.get('initContainers', [])) == int(init_enabled)
+                      assert [c['name'] for c in pod['containers']] == ['efc', 'node-manager']
+                      efc, manager = pod['containers']
+                      variables = env(efc)
+                      assert variables['KVCS_BACKEND']['value'] == backend
+                      assert variables['HOST_IP']['valueFrom']['fieldRef']['fieldPath'] == 'status.hostIP'
+                      assert variables['KVCS_NODE_ID']['value'] == '$(HOST_IP):9000'
+                      assert env(manager)['KVCS_CLUSTER']['value'] == 'pool-a'
+                      assert env(manager)['KVCS_EFC_SOCKET']['value'] == variables['KVCS_GRPC_SOCKET']['value']
+                      node_volumes = volumes(pod)
+                      ipc = resolved['ipc']
+                      socket_mount = ipc['socketMountPath'] or ipc['socketDir']
+                      shm_mount = ipc['shmMountPath'] or ipc['shmDir']
+                      assert node_volumes['kvcs-run']['hostPath']['path'] == ipc['socketDir']
+                      assert node_volumes['dev-shm']['hostPath']['path'] == ipc['shmDir']
+                      assert variables['KVCS_GRPC_SOCKET']['value'] == f"{socket_mount}/{ipc['socketName']}"
+                      assert variables['KVCS_SHM_DIR']['value'] == shm_mount
+                      assert mounts(efc)['kvcs-run'] == mounts(manager)['kvcs-run'] == socket_mount
+                      assert mounts(efc)['dev-shm'] == shm_mount
+                      if init_enabled:
+                          init = pod['initContainers'][0]
+                          aliases = [f'/dev/kvcs-init-disk{i}' for i in range(1, len(init_config['devices']) + 1)]
+                          assert init_config['force'] is False
+                          assert init['name'] == 'disk-init' and init['image'] == efc['image']
+                          assert init['command'] == [
+                              'kvcs-disk-init', f"--mode={init_config['mode']}",
+                              '--report-dir=/var/lib/kvcs-disk-init', *aliases,
+                          ]
+                          assert init['securityContext'] == {'privileged': True}
+                          assert env(init)['NODE_NAME']['valueFrom']['fieldRef']['fieldPath'] == 'spec.nodeName'
+                          expected_mounts = {'kvcs-disk-init-report': '/var/lib/kvcs-disk-init'}
+                          for i, (device, alias) in enumerate(zip(init_config['devices'], aliases), 1):
+                              volume = f'init-disk{i}'
+                              assert node_volumes[volume]['hostPath'] == {'path': device, 'type': 'BlockDevice'}
+                              expected_mounts[volume] = alias
+                          assert mounts(init) == expected_mounts
+                          assert node_volumes['kvcs-disk-init-report']['hostPath'] == {
+                              'path': '/var/lib/kvcs-disk-init', 'type': 'DirectoryOrCreate',
+                          }
+                      rdma_config = resolved['efc']['remote']['rdma']
+                      for field, variable in (('enabled', 'KVCS_REMOTE_RDMA'),
+                                              ('netDev', 'KVCS_REMOTE_RDMA_NET_DEV'),
+                                              ('ibDev', 'KVCS_REMOTE_RDMA_IB_DEV'),
+                                              ('preferIpv6', 'KVCS_REMOTE_RDMA_PREFER_IPV6')):
+                          value = rdma_config[field]
+                          if value is None:
+                              assert variable not in variables
+                          else:
+                              expected = str(value).lower() if isinstance(value, bool) else str(value)
+                              assert variables[variable]['value'] == expected
+                      if backend == 'disk':
+                          assert variables['KVCS_DISKS']['value'] == '/dev/kvcs-disk1'
+                          assert node_volumes['nvme-disk1']['hostPath'] == {'path': '/dev/ci-disk', 'type': 'BlockDevice'}
+                          assert mounts(efc)['nvme-disk1'] == '/dev/kvcs-disk1'
+                      else:
+                          assert 'KVCS_DISKS' not in variables and 'nvme-disk1' not in node_volumes
+                      if backend == 'fs':
+                          assert variables['KVCS_FS_DIRS']['value'] == '/var/lib/kvcs-data'
+                          assert node_volumes['kvcs-data']['emptyDir'] == {'sizeLimit': '256Mi'}
+                          assert mounts(efc)['kvcs-data'] == '/var/lib/kvcs-data'
+                  if len(groups) > 1:
+                      assert nodes['disk']['nodeSelector']['kvcs.io/tier'] != nodes['diskless']['nodeSelector']['kvcs.io/tier']
+                  clients = [doc for doc in workloads.values()
+                             if doc['metadata']['labels']['app.kubernetes.io/component'] == 'client']
+                  assert len(clients) == int(enabled)
                   if enabled:
-                      expected.add(f'{prefix}/kvcs-sdk-client:{version}')
-                      client = docs['Deployment', 'kvcs-client']['spec']['template']['spec']
-                      assert docs['Deployment', 'kvcs-client']['spec']['replicas'] == 1
-                      assert {v['name']: v['hostPath']['path'] for v in client['volumes']} == {
-                          name: volumes[name]['hostPath']['path'] for name in ('socket', 'shm')}
-                      term = client['affinity']['podAffinity']['requiredDuringSchedulingIgnoredDuringExecution'][0]
-                      assert term['topologyKey'] == 'kubernetes.io/hostname'
-                      assert term['labelSelector']['matchLabels'] == docs['DaemonSet', 'kvcs-node']['spec']['template']['metadata']['labels']
-                      assert client.get('nodeSelector') == node.get('nodeSelector')
-                      assert client.get('tolerations') == node.get('tolerations')
-                      if mirror:
-                          assert client['imagePullSecrets'] == node['imagePullSecrets'] == [{'name': 'registry-auth'}]
-                          assert client['containers'][0]['env'][1]['valueFrom']['secretKeyRef'] == {'name': 'redis-auth', 'key': 'secret-key'}
-                      other = render(chart, options, 'other', 'other-ns')['Deployment', 'other-client']['spec']['template']['spec']
-                      assert {v['hostPath']['path'] for v in client['volumes']}.isdisjoint({v['hostPath']['path'] for v in other['volumes']})
-                  else:
-                      assert ('Deployment', 'kvcs-client') not in docs
-                      assert volumes['shm']['emptyDir'] == {'medium': 'Memory', 'sizeLimit': '1Gi'}
-                  images = {c['image'] for doc in docs.values() if doc['kind'] in ('Deployment', 'DaemonSet')
-                            for c in doc['spec']['template']['spec']['containers']}
-                  assert images == expected
-                  print(f'PASS: client={enabled}, private registry={mirror}')
-          missing_redis = subprocess.run(['helm', 'template', 'kvcs', str(chart)], capture_output=True, text=True)
-          assert missing_redis.returncode != 0 and 'redis.address must be set' in missing_redis.stderr
+                      group_name = config['client'].get('group', '')
+                      client = clients[0]
+                      assert client['kind'] == config['client']['kind']
+                      assert client['metadata']['name'] == 'kvcs-client' + (f'-{group_name}' if group_name else '')
+                      if client['kind'] == 'Deployment':
+                          assert client['spec']['replicas'] == 1
+                      pod = client['spec']['template']['spec']
+                      node = nodes[group_name]
+                      assert pod['nodeSelector'] == node['nodeSelector']
+                      assert len(pod['containers']) == 1
+                      container = pod['containers'][0]
+                      for volume in ('kvcs-run', 'dev-shm'):
+                          assert volumes(pod)[volume]['hostPath']['path'] == volumes(node)[volume]['hostPath']['path']
+                          assert mounts(container)[volume] == mounts(node['containers'][0])[volume]
+                      for variable in ('KVCS_GRPC_SOCKET', 'KVCS_SHM_DIR'):
+                          assert env(container)[variable] == env(node['containers'][0])[variable]
+                  monitors = [doc for doc in docs.values() if doc['kind'] == 'PodMonitor']
+                  assert len(monitors) == (2 if config['monitoring']['enabled'] else 0)
+                  assert len(docs) == len(workloads) + len(monitors)
+                  for monitor in monitors:
+                      assert monitor['spec']['namespaceSelector']['matchNames'] == ['kvcs-ci']
+                      for endpoint in monitor['spec']['podMetricsEndpoints']:
+                          assert {'action': 'replace', 'targetLabel': 'clusterid', 'replacement': 'ci-cluster'} in endpoint['relabelings']
+                  print(f'PASS: {name}')
+              missing = copy.deepcopy(base)
+              missing['redis']['addr'] = ''
+              values = pathlib.Path(output) / 'missing-redis.yaml'
+              values.write_text(yaml.safe_dump(missing))
+              for source in (chart, package):
+                  failure = subprocess.run(['helm', 'template', 'kvcs', str(source), '--values', str(values)],
+                                           capture_output=True, text=True)
+                  assert failure.returncode != 0 and 'redis.addr is required' in failure.stderr
+              print('PASS: redis.addr is required')
           PY
 
   build:
@@ -234,7 +422,44 @@ jobs:
               shm.mkdir()
               nodes.append({'role': role, 'extraMounts': [{'hostPath': str(shm), 'containerPath': '/dev/shm'}]})
           config = {'kind': 'Cluster', 'apiVersion': 'kind.x-k8s.io/v1alpha4', 'nodes': nodes}
-          (pathlib.Path(os.environ['RUNNER_TEMP']) / 'kvcs-kind.yaml').write_text(json.dumps(config))
+          output = pathlib.Path(os.environ['RUNNER_TEMP'])
+          (output / 'kvcs-kind.yaml').write_text(json.dumps(config))
+          values = {
+              'image': {
+                  'registry': '', 'pullPolicy': 'Never',
+                  **{component: {'tag': 'ci'} for component in ('efc', 'nodeManager', 'master', 'sdkClient')},
+              },
+              'redis': {'addr': 'redis:6379'},
+              'cluster': 'pool-a',
+              'monitoring': {'enabled': False},
+              'master': {
+                  'replicas': 1,
+                  'resources': {'requests': {'cpu': '100m', 'memory': '128Mi'},
+                                'limits': {'cpu': '500m', 'memory': '512Mi'}},
+              },
+              'dataPlane': {
+                  'tolerateControlPlane': False,
+                  'nodeSelector': {'kvcs.io/cache': 'enabled'},
+                  'efc': {
+                      'backend': 'fs', 'fs': {'dirs': ['/var/lib/kvcs-data']},
+                      'extraVolumeMounts': [{'name': 'kvcs-data', 'mountPath': '/var/lib/kvcs-data'}],
+                      'resources': {'requests': {'cpu': '100m', 'memory': '256Mi'},
+                                    'limits': {'cpu': '1', 'memory': '2Gi'}},
+                  },
+                  'extraVolumes': [{'name': 'kvcs-data', 'emptyDir': {'sizeLimit': '256Mi'}}],
+                  'nodeManager': {
+                      'resources': {'requests': {'cpu': '100m', 'memory': '128Mi'},
+                                    'limits': {'cpu': '500m', 'memory': '512Mi'}},
+                  },
+              },
+              'client': {
+                  'enabled': True, 'kind': 'Deployment', 'replicas': 1,
+                  'tolerateControlPlane': False,
+                  'resources': {'requests': {'cpu': '100m', 'memory': '128Mi'},
+                                'limits': {'cpu': '500m', 'memory': '1Gi'}},
+              },
+          }
+          (output / 'smoke-values.yaml').write_text(json.dumps(values))
           PY
 
       - name: Create kind cluster
@@ -259,11 +484,9 @@ jobs:
           kubectl -n kvcs create deployment redis --image=redis:7-alpine
           kubectl -n kvcs expose deployment redis --port=6379
           kubectl -n kvcs rollout status deployment/redis --timeout=180s
+          kubectl label nodes -l '!node-role.kubernetes.io/control-plane' kvcs.io/cache=enabled
           helm upgrade --install kvcs ./helm --namespace kvcs \
-            --set image.repositoryPrefix='' --set image.tag=ci --set image.pullPolicy=Never \
-            --set redis.address=redis:6379 --set node.cluster=pool-a \
-            --set efc.storage.sizeLimit=256Mi --set client.enabled=true \
-            --wait --timeout=5m
+            --values "$RUNNER_TEMP/smoke-values.yaml" --wait --timeout=5m
           kubectl -n kvcs rollout status deployment/kvcs-master --timeout=180s
           kubectl -n kvcs rollout status daemonset/kvcs-node --timeout=180s
           kubectl -n kvcs rollout status deployment/kvcs-client --timeout=180s
@@ -280,14 +503,94 @@ jobs:
               ], text=True)
               return json.loads(result)['items']
 
-          nodes = pods('node')
+          nodes = pods('data-plane')
           clients = pods('client')
           assert len(nodes) == 2 and len(clients) == 1
           assert all([c['name'] for c in p['spec']['containers']] == ['efc', 'node-manager'] for p in nodes)
-          assert clients[0]['spec']['nodeName'] in {p['spec']['nodeName'] for p in nodes}
-          assert len(clients[0]['spec']['containers']) == 1
-          print('PASS: two data-plane nodes and an independent same-node Client')
+          client = clients[0]['spec']
+          same_node = next(p['spec'] for p in nodes if p['spec']['nodeName'] == client['nodeName'])
+          assert len(client['containers']) == 1
+          assert client['nodeSelector'] == same_node['nodeSelector'] == {'kvcs.io/cache': 'enabled'}
+          for node in nodes:
+              pod = node['spec']
+              assert pod['hostNetwork'] is True
+              assert not pod.get('initContainers')
+              variables = {e['name']: e for e in pod['containers'][0]['env']}
+              assert variables['KVCS_BACKEND']['value'] == 'fs'
+              assert variables['KVCS_FS_DIRS']['value'] == '/var/lib/kvcs-data'
+              assert variables['HOST_IP']['valueFrom']['fieldRef']['fieldPath'] == 'status.hostIP'
+              assert variables['KVCS_NODE_ID']['value'] == '$(HOST_IP):9000'
+              volumes = {v['name']: v for v in pod['volumes']}
+              assert volumes['kvcs-data']['emptyDir']['sizeLimit'] == '256Mi'
+              assert not any(v.get('hostPath', {}).get('type') == 'BlockDevice' for v in pod['volumes'])
+          client_volumes = {v['name']: v for v in client['volumes']}
+          node_volumes = {v['name']: v for v in same_node['volumes']}
+          client_mounts = {v['name']: v['mountPath'] for v in client['containers'][0]['volumeMounts']}
+          node_mounts = {v['name']: v['mountPath'] for v in same_node['containers'][0]['volumeMounts']}
+          for volume in ('kvcs-run', 'dev-shm'):
+              assert client_volumes[volume]['hostPath']['path'] == node_volumes[volume]['hostPath']['path']
+              assert client_mounts[volume] == node_mounts[volume]
+          client_env = {e['name']: e for e in client['containers'][0]['env']}
+          node_env = {e['name']: e for e in same_node['containers'][0]['env']}
+          assert client_env['KVCS_GRPC_SOCKET'] == node_env['KVCS_GRPC_SOCKET']
+          assert client_env['KVCS_SHM_DIR'] == node_env['KVCS_SHM_DIR']
+          print('PASS: two data-plane nodes and an independent same-node Client with shared IPC hostPaths')
           PY
+          kubectl -n kvcs exec deployment/kvcs-client -c client -- kvcs-client-smoke
+          SMOKE_KEY="helm-ci-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+          SMOKE_VALUE='kvcs-helm-cross-node-payload'
+          kubectl -n kvcs exec -i deployment/kvcs-client -c client -- python3 - create-ns pool-a \
+            < docker/compose/smoke-assert.py
+          kubectl -n kvcs exec -i deployment/kvcs-client -c client -- python3 - put pool-a "$SMOKE_KEY" "$SMOKE_VALUE" \
+            < docker/compose/smoke-assert.py
+          kubectl -n kvcs exec -i deployment/kvcs-client -c client -- python3 - get pool-a "$SMOKE_KEY" "$SMOKE_VALUE" \
+            < docker/compose/smoke-assert.py
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          def pods(component):
+              result = subprocess.check_output([
+                  'kubectl', '-n', 'kvcs', 'get', 'pods', '-o', 'json', '-l',
+                  f'app.kubernetes.io/instance=kvcs,app.kubernetes.io/component={component}',
+              ], text=True)
+              return [p for p in json.loads(result)['items'] if not p['metadata'].get('deletionTimestamp')]
+
+          nodes = pods('data-plane')
+          clients = pods('client')
+          assert len(nodes) == 2 and len(clients) == 1
+          old_node = clients[0]['spec']['nodeName']
+          workers = {p['spec']['nodeName'] for p in nodes}
+          assert len(workers) == 2 and old_node in workers
+          target = (workers - {old_node}).pop()
+          node = json.loads(subprocess.check_output(['kubectl', 'get', 'node', target, '-o', 'json'], text=True))
+          hostname = node['metadata']['labels']['kubernetes.io/hostname']
+          selector = {**clients[0]['spec']['nodeSelector'], 'kubernetes.io/hostname': hostname}
+          # Move only this test Client; data-plane placement and per-node IPC stay unchanged.
+          patch = [{'op': 'add', 'path': '/spec/template/spec/nodeSelector', 'value': selector}]
+          subprocess.run([
+              'kubectl', '-n', 'kvcs', 'patch', 'deployment', 'kvcs-client',
+              '--type=json', '--patch', json.dumps(patch),
+          ], check=True)
+          subprocess.run([
+              'kubectl', '-n', 'kvcs', 'rollout', 'status', 'deployment/kvcs-client', '--timeout=180s',
+          ], check=True)
+          subprocess.run([
+              'kubectl', '-n', 'kvcs', 'wait', '--for=condition=Ready', 'pod', '-l',
+              'app.kubernetes.io/instance=kvcs,app.kubernetes.io/component=client', '--timeout=180s',
+          ], check=True)
+          clients = pods('client')
+          assert len(clients) == 1
+          assert clients[0]['spec']['nodeName'] == target != old_node
+          assert clients[0]['spec']['nodeSelector'] == selector
+          assert any(c['type'] == 'Ready' and c['status'] == 'True' for c in clients[0]['status']['conditions'])
+          assert {p['metadata']['uid']: p['spec']['nodeName'] for p in pods('data-plane')} == {
+              p['metadata']['uid']: p['spec']['nodeName'] for p in nodes
+          }
+          print(f'PASS: Client switched workers from {old_node} to {target}; data-plane Pods unchanged')
+          PY
+          kubectl -n kvcs exec -i deployment/kvcs-client -c client -- python3 - get pool-a "$SMOKE_KEY" "$SMOKE_VALUE" \
+            < docker/compose/smoke-assert.py
           kubectl -n kvcs exec deployment/kvcs-client -c client -- kvcs-client-smoke
           helm upgrade kvcs ./helm --namespace kvcs --reuse-values \
             --set client.enabled=false --wait --timeout=5m

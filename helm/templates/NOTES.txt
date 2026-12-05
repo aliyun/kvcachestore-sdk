@@ -1,0 +1,72 @@
+KVCacheStore {{ .Chart.AppVersion }} deployed to namespace: {{ .Release.Namespace }}
+
+Components:
+{{- if .Values.dataPlane.enabled }}
+{{- $base := omit .Values.dataPlane "groups" }}
+{{- $groups := .Values.dataPlane.groups | default (list dict) }}
+{{- range $g := $groups }}
+{{- $ctx := mergeOverwrite (deepCopy $base) (deepCopy $g) }}
+{{- $name := $g.name | default "" }}
+{{- $suffix := ternary (printf "-%s" $name) "" (ne $name "") }}
+{{- $efc := $ctx.efc }}
+  - Data-plane DaemonSet {{ $.Release.Name }}-node{{ $suffix }} (EFC + node-manager, one pair per node)
+    Backend: {{ $efc.backend }}{{ if $name }}    Placement: {{ toJson (default dict $ctx.nodeSelector) }}{{ end }}
+    {{- if eq $efc.backend "disk" }}
+    Host block devices: {{ join ", " $efc.disk.devices }} (container paths /dev/kvcs-disk1..{{ len $efc.disk.devices }})
+    {{- else if eq $efc.backend "diskless" }}
+    Diskless mode: routing only, no KV storage (GET miss / SET ENOSPC;
+    weight=0 makes SDK writes skip this node). Suitable for compute-only nodes,
+    such as GPU inference hosts; other cluster nodes must provide storage.
+    If dedicated data disks are available, use block-device passthrough:
+      --set dataPlane.efc.backend=disk \
+      --set "dataPlane.efc.disk.devices={/dev/nvmeXn1}"
+    {{- else if eq $efc.backend "kvcachestore" }}
+    Mountpoints: {{ range $mp := $efc.kvcachestore.mountpoints }}{{ $mp.mountpoint }} {{ end }}
+    mountFromHost=true mounts host directories with HostToContainer propagation;
+    mountFromHost=false adds no hostPath mounts for these paths.
+    {{- if $efc.kvcachestore.mock }}
+    Warning: mock=true simulates CPFS in memory without disk persistence; for integration testing only.
+    {{- end }}
+    {{- else if eq $efc.backend "fs" }}
+    Storage directories: {{ join ", " $efc.fs.dirs }}
+    {{- if not $ctx.extraVolumes }}
+    Warning: extraVolumes is not configured; these directories use the container writable layer and lose data when the Pod is recreated.
+    {{- end }}
+    {{- else if eq $efc.backend "tmpfs" }}
+    Storage uses container tmpfs, capacity {{ $efc.tmpfs.capacityBytes | int64 }} bytes; data is lost when the Pod is recreated.
+    {{- else }}
+    Warning: backend={{ $efc.backend }} is for functional testing, not production.
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.master.enabled }}
+  - Control-plane Deployment {{ .Release.Name }}-master ({{ .Values.master.replicas }} replicas)
+{{- end }}
+{{- if .Values.client.enabled }}
+  - Client {{ .Values.client.kind }} {{ .Release.Name }}-client{{ if .Values.client.group }}-{{ .Values.client.group }}{{ end }} (kvcs_cli + SDK, for operations and acceptance testing)
+{{- end }}
+
+Check status:
+  kubectl -n {{ .Release.Namespace }} get pods -o wide
+
+Data-plane startup:
+  node-manager waits for EFC in the same Pod to return node_id. Logs showing
+  "resolve node_id ... retrying" are normal; registration completes once EFC is ready.
+
+Verify nodes are registered in metadata (run from a host with Redis access):
+  redis-cli -h {{ (split ":" .Values.redis.addr)._0 }} SCARD cs:index
+{{- if .Values.client.enabled }}
+
+End-to-end testing (client and same-node EFC communicate via UDS + shared memory; one EFC can serve multiple clients concurrently):
+  pod=$(kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/component=client \
+        -o jsonpath='{.items[0].metadata.name}')
+  kubectl -n {{ .Release.Namespace }} exec $pod -- kvcs_cli stat
+  kubectl -n {{ .Release.Namespace }} exec $pod -- kvcs-client-smoke
+{{- else }}
+
+End-to-end testing: enable the built-in client container, then exec into it to run kvcs_cli / kvcs-client-smoke:
+  --set client.enabled=true
+{{- end }}
+
+Uninstall:
+  helm uninstall {{ .Release.Name }} -n {{ .Release.Namespace }}

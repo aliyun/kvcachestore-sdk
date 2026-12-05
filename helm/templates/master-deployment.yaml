@@ -1,0 +1,81 @@
+{{- if .Values.master.enabled }}
+{{- include "kvcs.validateRedis" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-master
+  labels:
+    {{- include "kvcs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: master
+spec:
+  replicas: {{ .Values.master.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: master
+  template:
+    metadata:
+      labels:
+        {{- include "kvcs.labels" . | nindent 8 }}
+        app.kubernetes.io/component: master
+    spec:
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.master.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.master.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: master
+      containers:
+        - name: master
+          image: {{ include "kvcs.image" (dict "img" .Values.image.master "root" $) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: KVCS_REDIS_ADDR
+              value: {{ .Values.redis.addr | quote }}
+            - name: KVCS_REDIS_PASSWORD
+              value: {{ .Values.redis.password | quote }}
+            - name: KVCS_REDIS_DB
+              value: {{ .Values.redis.db | quote }}
+            - name: KVCS_MASTER_METRICS_ADDR
+              value: ":{{ .Values.master.metricsPort }}"
+            - name: KVCS_MASTER_HEALTH_ADDR
+              value: "0.0.0.0:{{ .Values.master.healthPort }}"
+            - name: KVCS_LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.master.metricsPort }}
+            - name: health
+              containerPort: {{ .Values.master.healthPort }}
+          resources:
+            {{- toYaml .Values.master.resources | nindent 12 }}
+          {{- if .Values.master.probes.enabled }}
+          startupProbe:
+            exec:
+              command: ["pidof", "kvcs-master"]
+            periodSeconds: {{ .Values.master.probes.startup.periodSeconds }}
+            timeoutSeconds: {{ .Values.master.probes.startup.timeoutSeconds }}
+            failureThreshold: {{ .Values.master.probes.startup.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: {{ .Values.master.healthPort }}
+            periodSeconds: {{ .Values.master.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.master.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.master.probes.readiness.failureThreshold }}
+          {{- end }}
+{{- end }}
