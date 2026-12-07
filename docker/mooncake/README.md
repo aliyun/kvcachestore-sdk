@@ -8,8 +8,8 @@ multi-arch (`amd64` / `arm64`), production-ready.
 
 No local Dockerfile: upstream's `docker/mooncake.Dockerfile` pulls in the KVCS
 SDK itself through its `WITH_KVCS` build args
-([kvcache-ai/Mooncake#6077](https://github.com/kvcache-ai/Mooncake/pull/6077)).
-`build.sh` clones the pinned ref, passes
+([kvcache-ai/Mooncake#6077](https://github.com/kvcache-ai/Mooncake/pull/6077),
+merged in `2b0b5087`). `build.sh` clones upstream `main`, passes
 
 - `WITH_KVCS=1`,
 - `KVCS_SDK_VERSION` and `KVCS_SDK_URL` (from `VERSION`),
@@ -27,17 +27,18 @@ inside the build.
 ## Build
 
 ```bash
-# defaults: MOONCAKE_REF=refs/pull/6077/head, KVCS_VERSION=$(cat VERSION)
+# defaults: MOONCAKE_REF=main, KVCS_VERSION=$(cat VERSION)
 bash docker/mooncake/build.sh
 
 # pin another ref (branch/tag/commit), or test a fork
-MOONCAKE_REF=v0.3.15 bash docker/mooncake/build.sh
+MOONCAKE_REF=2b0b5087 bash docker/mooncake/build.sh
 MOONCAKE_REPO=https://github.com/<your-fork>/Mooncake.git MOONCAKE_REF=<sha> \
   bash docker/mooncake/build.sh
 ```
 
-The default ref tracks the upstream PR so images can be built before it is
-merged; switch it to a tag or branch once #6077 lands.
+The default ref is upstream `main`, so scheduled and dispatch builds track
+Mooncake directly; pin a commit or tag (`MOONCAKE_REF=<sha>`) for reproducible
+release builds.
 
 `KVCS_SDK_SHA256` is required when `KVCS_VERSION` is not `0.8.0`.
 Set `SKIP_IMAGE_VERIFY=1` to skip the in-image SDK check.

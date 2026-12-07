@@ -1,9 +1,9 @@
 #!/bin/bash
 # Build Mooncake with the KVCS SDK using upstream's own Dockerfile.
 #
-# Upstream (kvcache-ai/Mooncake#6077) handles the SDK behind WITH_KVCS build
-# args. This script only clones the pinned ref, passes the args and verifies
-# the SDK actually ended up in the image.
+# Upstream (kvcache-ai/Mooncake#6077, merged into main) handles the SDK behind
+# WITH_KVCS build args. This script clones upstream main by default, passes the
+# args and verifies the SDK actually ended up in the image.
 
 set -euo pipefail
 
@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 MOONCAKE_REPO="${MOONCAKE_REPO:-https://github.com/kvcache-ai/Mooncake.git}"
-MOONCAKE_REF="${MOONCAKE_REF:-refs/pull/6077/head}"
+MOONCAKE_REF="${MOONCAKE_REF:-main}"
 KVCS_VERSION="${KVCS_VERSION:-$(tr -d '[:space:]' < "${REPO_ROOT}/VERSION")}"
 IMAGE_NAME="${IMAGE_NAME:-mooncake-kvcs}"
 BUILD_JOBS="${BUILD_JOBS:-$(python3 -c 'import os; print(os.cpu_count() or 2)')}"
