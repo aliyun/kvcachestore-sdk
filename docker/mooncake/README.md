@@ -2,46 +2,40 @@
 
 Mooncake Store built from upstream [kvcache-ai/Mooncake](https://github.com/kvcache-ai/Mooncake)
 with the KVCS SDK linked in. Full CUDA build (GPU transfer engine included),
-multi-arch (`amd64` / `arm64`), production-ready.
+multi-arch (`amd64` / `arm64`).
 
 ## How it works
 
-No local Dockerfile: upstream's `docker/mooncake.Dockerfile` pulls in the KVCS
-SDK itself through its `WITH_KVCS` build args
+No local Dockerfile and no vendored build logic. Upstream's
+`docker/mooncake.Dockerfile` installs the SDK from the official signed KVCS
+apt repository behind its `WITH_KVCS` / `KVCS_VERSION` build args
 ([kvcache-ai/Mooncake#6077](https://github.com/kvcache-ai/Mooncake/pull/6077),
-merged in `2b0b5087`). `build.sh` clones upstream `main`, passes
+merged in `2b0b5087`). `build.sh`:
 
-- `WITH_KVCS=1`,
-- `KVCS_SDK_VERSION` and `KVCS_SDK_URL` (from `VERSION`),
-- `KVCS_SDK_SHA256`,
+1. clones upstream Mooncake (default `main`),
+2. resolves `KVCS_VERSION` from the apt repository manifest when not pinned
+   (latest published `libkvcs`),
+3. builds with `WITH_KVCS=1`,
+4. verifies the image contains that `libkvcs` version and that the Python
+   bindings link it.
 
-then checks that the image really contains
-`/opt/kvcs-sdk/lib/libkvcs.so.<VERSION>`. A ref without `WITH_KVCS` support
-fails fast instead of producing an SDK-less image.
-
-The SDK integration is untouched; the only local edits are build-context
-hygiene: `.git` is excluded from the context (its clone-specific metadata
-would defeat layer caching) and submodules are prepared on the host instead of
-inside the build.
+Published GHCR tags follow the `libkvcs` version, not this repo's `VERSION`
+file. SDK integrity is the apt repository's GPG signature; there is no
+separate checksum table to maintain.
 
 ## Build
 
 ```bash
-# defaults: MOONCAKE_REF=main, KVCS_VERSION=$(cat VERSION)
+# defaults: MOONCAKE_REF=main, KVCS_VERSION=latest libkvcs in the apt repo
 bash docker/mooncake/build.sh
 
-# pin another ref (branch/tag/commit), or test a fork
-MOONCAKE_REF=2b0b5087 bash docker/mooncake/build.sh
+# pin a specific ref and SDK version
+MOONCAKE_REF=2b0b5087 KVCS_VERSION=0.6.0 bash docker/mooncake/build.sh
+
+# test a fork
 MOONCAKE_REPO=https://github.com/<your-fork>/Mooncake.git MOONCAKE_REF=<sha> \
   bash docker/mooncake/build.sh
 ```
-
-The default ref is upstream `main`, so scheduled and dispatch builds track
-Mooncake directly; pin a commit or tag (`MOONCAKE_REF=<sha>`) for reproducible
-release builds.
-
-`KVCS_SDK_SHA256` is required when `KVCS_VERSION` is not `0.8.0`.
-Set `SKIP_IMAGE_VERIFY=1` to skip the in-image SDK check.
 
 ## What's in the image
 
@@ -50,7 +44,7 @@ Set `SKIP_IMAGE_VERIFY=1` to skip the in-image SDK check.
 | `mooncake_master` | Metadata authority (RPC :50051, HTTP :8080, admin :9003) |
 | `mooncake_client` | Real client with KVCS low-level adapter |
 | Python bindings | `from mooncake.store import MooncakeDistributedStore` |
-| `libkvcs.so` | KVCS SDK runtime library in `/opt/kvcs-sdk/lib` |
+| `libkvcs.so` | KVCS SDK runtime library from the official apt package |
 
 ## KVCS environment variables (runtime)
 
@@ -60,3 +54,22 @@ Set `SKIP_IMAGE_VERIFY=1` to skip the in-image SDK check.
 | `MOONCAKE_KVCS_EFC_SOCKET` | `/var/run/kvcs/efc-grpc.sock` | EFC gRPC socket path |
 | `KVCS_SHM_DIR` | unset | Shared memory dir for IOV rings (must match EFC's) |
 | `MOONCAKE_KVCS_MAX_VALUE_SIZE` | 4 MiB | Max object size written to KVCS |
+
+## Manual publish
+
+The `mooncake-images` workflow (manual dispatch + daily `mainline` rebuild)
+builds and pushes `ghcr.io/<owner>/kvcs/mooncake`. Dispatch inputs:
+
+| Input | Meaning |
+|-------|---------|
+| `kvcs-sdk-version` | `libkvcs` apt version to install; empty = latest published |
+| `tag` | Published tag, default `kvcs-sdk-version`; setting it also skips `:latest` (test builds) |
+| `push-latest` | Also push `:latest`; only used when `tag` is empty |
+| `mooncake-ref` | Upstream Mooncake ref to build; default `main` |
+
+Example: publish a test build of a specific upstream commit without touching
+`:latest`:
+
+```bash
+gh workflow run mooncake-images.yml -f mooncake-ref=<sha> -f tag=kvcs-<sha>
+```

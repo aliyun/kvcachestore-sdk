@@ -3,16 +3,21 @@ name: mooncake-images
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: 'KVCS SDK version (e.g. 0.8.0). Empty = read from the VERSION file.'
+      kvcs-sdk-version:
+        description: 'KVCS SDK (libkvcs) version in the image. Must exist in the official apt repo. Empty = latest published.'
         required: false
+        type: string
+      mooncake-ref:
+        description: 'Mooncake ref to build from the upstream repo (branch, tag, or commit). Default: main.'
+        required: false
+        default: 'main'
         type: string
       push-latest:
         description: 'Also tag :latest'
         type: boolean
         default: true
       tag:
-        description: 'Override the published tag (default: version). Use for test builds so release tags are never touched; :latest is not pushed when set.'
+        description: 'Override the published tag (default: kvcs-sdk-version). Use for test builds so release tags are never touched; :latest is not pushed when set.'
         required: false
         type: string
   schedule:
@@ -28,10 +33,10 @@ env:
 
 jobs:
   meta:
-    name: resolve version and tags
+    name: resolve SDK version and tags
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.meta.outputs.version }}
+      kvcs_sdk_version: ${{ steps.meta.outputs.kvcs_sdk_version }}
       tagbase: ${{ steps.meta.outputs.tagbase }}
       tags: ${{ steps.meta.outputs.tags }}
     steps:
@@ -42,8 +47,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            V='${{ inputs.version }}'
-            [ -n "$V" ] || V=$(tr -d '[:space:]' < VERSION)
+            V='${{ inputs.kvcs-sdk-version }}'
+            [ -n "$V" ] || V="$(bash docker/mooncake/resolve_libkvcs_version.sh)"
             TAG_BASE='${{ inputs.tag }}'
             [ -n "$TAG_BASE" ] || TAG_BASE="$V"
             TAGS=("$TAG_BASE")
@@ -51,24 +56,18 @@ jobs:
               TAGS+=('latest')
             fi
           else
-            V=$(curl -fsSL "$KVCS_REPO_URL/repo/manifest.json" | python3 -c '
-              import json, re, sys
-              pkgs = json.load(sys.stdin)["packages"]
-              vs = {p["version"] for p in pkgs
-                    if p["name"] == "kvcs-efc" and p["format"] == "deb"
-                    and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", p["version"])}
-              print(max(vs, key=lambda s: tuple(map(int, s.split(".")))))')
+            V="$(bash docker/mooncake/resolve_libkvcs_version.sh)"
             TAG_BASE='mainline'
             TAGS=("mainline")
           fi
           case "$V" in
-            ''|*[!0-9a-zA-Z._~-]*) echo "ERROR: bad version: $V" >&2; exit 2 ;;
+            ''|*[!0-9a-zA-Z._~-]*) echo "ERROR: bad kvcs-sdk-version: $V" >&2; exit 2 ;;
           esac
           case "$TAG_BASE" in
             ''|*[!0-9a-zA-Z._~-]*) echo "ERROR: bad tag: $TAG_BASE" >&2; exit 2 ;;
           esac
           {
-            echo "version=$V"
+            echo "kvcs_sdk_version=$V"
             echo "tagbase=$TAG_BASE"
             echo "tags=$(IFS=,; echo "${TAGS[*]}")"
           } >> "$GITHUB_OUTPUT"
@@ -100,7 +99,8 @@ jobs:
       - name: Build mooncake with KVCS SDK
         env:
           IMAGE_NAME: ${{ env.GHCR_NS }}/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
-          KVCS_VERSION: ${{ needs.meta.outputs.version }}
+          KVCS_VERSION: ${{ needs.meta.outputs.kvcs_sdk_version }}
+          MOONCAKE_REF: ${{ inputs.mooncake-ref || 'main' }}
           BUILD_JOBS: 16
         run: |
           set -euo pipefail
@@ -112,20 +112,21 @@ jobs:
           docker push "$GHCR_NS/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}"
 
       - name: Smoke test
+        env:
+          KVCS_VERSION: ${{ needs.meta.outputs.kvcs_sdk_version }}
         run: |
           set -euo pipefail
           IMG="$GHCR_NS/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}"
+          installed="$(docker run --rm --entrypoint dpkg-query "$IMG" -W -f '${Version}' libkvcs)"
+          case "$installed" in
+            "$KVCS_VERSION"|"$KVCS_VERSION"-*) ;;
+            *) echo "ERROR: libkvcs $installed, expected $KVCS_VERSION" >&2; exit 1 ;;
+          esac
           docker run --rm --entrypoint bash "$IMG" -c '
             set -euo pipefail
-            if [ ! -e /opt/kvcs-sdk/lib/libkvcs.so ]; then
-              echo "ERROR: libkvcs.so missing from image" >&2
-              exit 1
-            fi
-            if ldd /opt/kvcs-sdk/lib/libkvcs.so | grep -q "not found"; then
-              echo "ERROR: libkvcs.so has unresolved dependencies" >&2
-              exit 1
-            fi
             python -c "import mooncake"
+            so="$(ls /usr/local/lib/python3*/dist-packages/mooncake/_store*.so | head -n1)"
+            ldd "$so" | grep -F libkvcs >/dev/null
           '
 
   mooncake-manifest:
