@@ -29,8 +29,8 @@ separate checksum table to maintain.
 # defaults: MOONCAKE_REF=main, KVCS_VERSION=latest libkvcs in the apt repo
 bash docker/mooncake/build.sh
 
-# pin a specific ref and SDK version
-MOONCAKE_REF=2b0b5087 KVCS_VERSION=0.6.0 bash docker/mooncake/build.sh
+# pin a specific ref and SDK version (commit pins need the full 40-char SHA)
+MOONCAKE_REF=2b0b5087ce9f5d04487617b4b2d24bd0bdcc3411 KVCS_VERSION=0.6.0 bash docker/mooncake/build.sh
 
 # test a fork
 MOONCAKE_REPO=https://github.com/<your-fork>/Mooncake.git MOONCAKE_REF=<sha> \

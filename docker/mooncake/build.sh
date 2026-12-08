@@ -21,6 +21,15 @@ case "$MOONCAKE_REF" in
     exit 2
     ;;
 esac
+# git fetch cannot resolve abbreviated commit SHAs remotely; a 7-39 char
+# hex string is almost certainly one, so fail fast with the fix instead of
+# the cryptic "couldn't find remote ref".
+if [[ "$MOONCAKE_REF" =~ ^[0-9a-f]{7,39}$ ]]; then
+  echo "ERROR: MOONCAKE_REF '${MOONCAKE_REF}' looks like an abbreviated commit SHA;" \
+       "use the full 40-char SHA (git fetch cannot resolve abbreviated SHAs)" >&2
+  exit 2
+fi
+
 case "$MOONCAKE_REPO" in
   https://*|http://*|git@*|/*) ;;
   *)
