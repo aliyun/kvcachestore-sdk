@@ -75,6 +75,7 @@ if docker buildx version >/dev/null 2>&1; then
     -f docker/mooncake.Dockerfile \
     "${BUILD_ARGS[@]}" \
     --load \
+    --provenance=false \
     -t "${IMAGE_NAME}" \
     .
 else
