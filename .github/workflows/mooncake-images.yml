@@ -1,5 +1,9 @@
 name: mooncake-images
 
+# Show the dispatch parameters in the run list (the REST API does not expose
+# workflow_dispatch inputs after the fact).
+run-name: "mooncake:${{ inputs.mooncake-ref || 'main' }} libkvcs:${{ inputs.kvcs-sdk-version || 'latest' }}${{ inputs.tag && format(' tag:{0}', inputs.tag) || '' }}"
+
 on:
   workflow_dispatch:
     inputs:
@@ -41,6 +45,11 @@ jobs:
       tags: ${{ steps.meta.outputs.tags }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Show dispatch inputs
+        env:
+          INPUTS_JSON: ${{ toJSON(github.event.inputs) }}
+        run: echo "${INPUTS_JSON}"
 
       - name: Resolve version and tag set
         id: meta
