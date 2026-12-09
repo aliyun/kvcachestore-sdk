@@ -38,7 +38,9 @@ env:
 jobs:
   meta:
     name: resolve SDK version and tags
-    runs-on: ubuntu-latest
+    # Keep the whole pipeline on the dedicated build runners so a hosted
+    # runner queue stall cannot block image publishes.
+    runs-on: [self-hosted, Linux, X64]
     outputs:
       kvcs_sdk_version: ${{ steps.meta.outputs.kvcs_sdk_version }}
       tagbase: ${{ steps.meta.outputs.tagbase }}
@@ -141,7 +143,7 @@ jobs:
   mooncake-manifest:
     name: merge mooncake multi-arch tags
     needs: [mooncake, meta]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
     steps:
       - name: Log in to GHCR
         uses: docker/login-action@v3
