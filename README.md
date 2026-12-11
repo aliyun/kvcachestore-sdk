@@ -25,6 +25,16 @@ Pull with a release tag (for example, `0.8.0`) or `latest`:
 docker pull ghcr.io/aliyun/kvcs/kvcs-efc:latest
 ```
 
+### GHCR mirror for mainland China
+
+If you are pulling images from mainland China, we recommend using the
+[Nanjing University GHCR mirror](https://doc.nju.edu.cn/books/e1654).
+Replace `ghcr.io` with `ghcr.nju.edu.cn` and keep the image path and tag unchanged:
+
+```bash
+docker pull ghcr.nju.edu.cn/aliyun/kvcs/kvcs-efc:latest
+```
+
 ## Server packages
 
 DEB and RPM packages are published to the public package repository at
