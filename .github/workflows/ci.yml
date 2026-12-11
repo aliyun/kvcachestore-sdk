@@ -29,9 +29,7 @@ jobs:
             docker/kvcs-efc/smoketest.py docker/compose/smoke-assert.py
 
       - name: Secret and internal endpoint scan
-        run: |
-          ! grep -rniE 'id_rsa|BEGIN.{0,20}PRIVATE KEY|alibaba-inc|tbsite|gh-proxy' \
-            --exclude-dir=.git --exclude=.dockerignore --exclude=ci.yml .
+        run: bash scripts/scan-secrets.sh fs .
 
       - name: actionlint
         run: |

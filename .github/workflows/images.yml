@@ -106,19 +106,36 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build and push
-        id: image
+      - name: Build image
         uses: docker/build-push-action@v6
         with:
           context: docker/${{ matrix.component }}
           platforms: linux/${{ matrix.arch }}
-          push: true
+          load: true
           tags: ${{ env.GHCR_NS }}/${{ matrix.component }}:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
           build-args: |
             KVCS_VERSION=${{ needs.meta.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.component }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}-${{ matrix.arch }}
           provenance: false
+
+      - name: Scan image for secrets
+        env:
+          IMAGE: ${{ env.GHCR_NS }}/${{ matrix.component }}:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
+        run: bash scripts/scan-secrets.sh image "$IMAGE"
+
+      - name: Push scanned image
+        id: image
+        env:
+          IMAGE: ${{ env.GHCR_NS }}/${{ matrix.component }}:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          push_log="$(mktemp)"
+          trap 'rm -f "$push_log"' EXIT
+          docker push "$IMAGE" | tee "$push_log"
+          digest="$(sed -nE 's/^.*: digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_log")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
       # Keep the short CLI/import checks on the native build runners.
       - name: Smoke test client tools
