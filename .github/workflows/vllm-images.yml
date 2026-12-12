@@ -1,0 +1,138 @@
+name: vllm-images
+run-name: "vllm:${{ inputs.output-tag }} from ${{ inputs.base-tag }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      base-tag:
+        description: 'Official vllm/vllm-openai image tag with AMD64 and ARM64 images.'
+        required: true
+        type: string
+      vllm-sha:
+        description: 'Full vLLM source commit SHA with Python-only changes based on the selected image.'
+        required: true
+        type: string
+      output-tag:
+        description: 'Tag to publish to GHCR.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/kvcs/vllm
+  BUILD_TAG: _build-${{ github.run_id }}
+  VLLM_SHA: ${{ inputs.vllm-sha }}
+  VLLM_REPOSITORY: vllm-project/vllm
+  VLLM_BASE_REPOSITORY: docker.io/vllm/vllm-openai
+
+jobs:
+  prepare:
+    name: Prepare the vLLM overlay
+    runs-on: [self-hosted, Linux, X64]
+    outputs:
+      base-image: ${{ steps.overlay.outputs.base-image }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Resolve the pinned base and collect Python changes
+        id: overlay
+        env:
+          BASE_TAG: ${{ inputs.base-tag }}
+          OUTPUT_TAG: ${{ inputs.output-tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash docker/vllm/prepare-overlay.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vllm-overlay
+          path: ${{ steps.overlay.outputs.overlay-dir }}
+          if-no-files-found: error
+
+  build:
+    name: Build vLLM (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: [self-hosted, Linux, X64]
+          - arch: arm64
+            runner: [self-hosted, Linux, ARM64]
+    env:
+      ARCH: ${{ matrix.arch }}
+      BASE_IMAGE: ${{ needs.prepare.outputs.base-image }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vllm-overlay
+          path: build-context
+
+      - name: Build the vLLM image
+        shell: bash
+        run: |
+          base_tag="vllm-overlay-base:$BUILD_TAG-$ARCH"
+          docker pull --platform "linux/$ARCH" "$BASE_IMAGE"
+          docker tag "$BASE_IMAGE" "$base_tag"
+          trap 'docker image rm "$base_tag" >/dev/null' EXIT
+          docker buildx build --builder default \
+            --file docker/vllm/Dockerfile \
+            --platform "linux/$ARCH" \
+            --build-arg "BASE_IMAGE=$base_tag" \
+            --build-arg "IMAGE_SOURCE=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --build-arg "VLLM_SHA=${VLLM_SHA,,}" \
+            --network none --load --provenance=false \
+            --tag "$IMAGE_REPO:$BUILD_TAG-$ARCH" build-context
+
+      - name: Smoke test
+        run: |
+          image="$IMAGE_REPO:$BUILD_TAG-$ARCH"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
+          docker run --rm --network none --entrypoint python3 "$image" -c \
+            'import torch, vllm; assert torch.version.cuda; print(f"vLLM {vllm.__version__}, CUDA {torch.version.cuda}")'
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the architecture image
+        run: docker push "$IMAGE_REPO:$BUILD_TAG-$ARCH"
+
+  manifest:
+    name: Publish the multi-arch image
+    needs: build
+    runs-on: [self-hosted, Linux, X64]
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the image tag
+        env:
+          TAG: ${{ inputs.output-tag }}
+        run: |
+          docker buildx imagetools create \
+            --tag "$IMAGE_REPO:$TAG" \
+            "$IMAGE_REPO:$BUILD_TAG-amd64" \
+            "$IMAGE_REPO:$BUILD_TAG-arm64"
