@@ -1,5 +1,5 @@
 name: vllm-images
-run-name: "vllm:${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c' }} from ${{ inputs.base-tag || 'nightly-c6a0f5563f33f071335ab1956f5b27dbfa4b9102' }}"
+run-name: "vllm:${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c-patch' }} from ${{ inputs.base-tag || 'nightly-c6a0f5563f33f071335ab1956f5b27dbfa4b9102' }}"
 
 on:
   push:
@@ -44,7 +44,7 @@ jobs:
         id: overlay
         env:
           BASE_TAG: ${{ inputs.base-tag || 'nightly-c6a0f5563f33f071335ab1956f5b27dbfa4b9102' }}
-          OUTPUT_TAG: ${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c' }}
+          OUTPUT_TAG: ${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c-patch' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash docker/vllm/prepare-overlay.sh
 
@@ -145,7 +145,7 @@ jobs:
 
       - name: Publish the image tag
         env:
-          TAG: ${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c' }}
+          TAG: ${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c-patch' }}
         run: |
           docker buildx imagetools create \
             --tag "$IMAGE_REPO:$TAG" \
