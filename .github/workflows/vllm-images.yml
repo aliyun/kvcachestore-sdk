@@ -1,11 +1,19 @@
 name: vllm-images
-run-name: "vllm v0.33.0 overlay (${{ inputs.vllm-ref }})"
+run-name: "vllm:${{ inputs.output-tag }} from ${{ inputs.base-tag }}"
 
 on:
   workflow_dispatch:
     inputs:
-      vllm-ref:
-        description: 'Full commit SHA or vllm-project/vllm PR number with Python-only runtime changes based on v0.33.0.'
+      base-tag:
+        description: 'Official vllm/vllm-openai image tag with AMD64 and ARM64 images.'
+        required: true
+        type: string
+      vllm-sha:
+        description: 'Full vLLM source commit SHA with Python-only changes based on the selected image.'
+        required: true
+        type: string
+      output-tag:
+        description: 'Tag to publish to GHCR.'
         required: true
         type: string
 
@@ -15,43 +23,75 @@ permissions:
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/kvcs/vllm
   VLLM_REPOSITORY: vllm-project/vllm
-  VLLM_BASE_VERSION: v0.33.0
-  VLLM_BASE_COMMIT: 4ba787ec9959e566d3b587a796dff07673324da5
-  VLLM_BASE_DIGEST: sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+  VLLM_BASE_REPOSITORY: docker.io/vllm/vllm-openai
 
 jobs:
   meta:
     name: Prepare the vLLM overlay
     runs-on: [self-hosted, Linux, X64]
     outputs:
-      tag: ${{ steps.overlay.outputs.tag }}
+      base-image: ${{ steps.base.outputs.image }}
     steps:
-      - name: Collect Python changes from the release-based revision
-        id: overlay
+      - name: Resolve the official base image and its source commit
+        id: base
         shell: bash
         env:
-          VLLM_REF: ${{ inputs.vllm-ref }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_TAG: ${{ inputs.base-tag }}
+          VLLM_SHA: ${{ inputs.vllm-sha }}
+          OUTPUT_TAG: ${{ inputs.output-tag }}
         run: |
-          api() {
-            curl --fail --silent --show-error --retry 3 --max-time 30 \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              "https://api.github.com/repos/$VLLM_REPOSITORY/$1"
-          }
-          if [[ "$VLLM_REF" =~ ^[1-9][0-9]*$ ]]; then
-            commit="$(api "pulls/$VLLM_REF" | jq -er '.head.sha')"
-            tag="$VLLM_BASE_VERSION-pr$VLLM_REF-${commit:0:12}"
-          elif [[ "$VLLM_REF" =~ ^[a-fA-F0-9]{40}$ ]]; then
-            commit="${VLLM_REF,,}"
-            tag="$VLLM_BASE_VERSION-${commit:0:12}"
-          else
-            echo 'vllm-ref must be a full commit SHA or a PR number' >&2
+          tag_pattern='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
+          if [[ ! "$BASE_TAG" =~ $tag_pattern || ! "$OUTPUT_TAG" =~ $tag_pattern ]]; then
+            echo '::error::base-tag and output-tag must be valid Docker tags.'
+            exit 1
+          fi
+          if [[ ! "$VLLM_SHA" =~ ^[a-fA-F0-9]{40}$ ]]; then
+            echo '::error::vllm-sha must be a full commit SHA.'
             exit 1
           fi
 
-          merge_base="$(api "compare/$VLLM_BASE_COMMIT...$commit?per_page=1" | jq -er '.merge_base_commit.sha')"
-          if [[ "$merge_base" != "$VLLM_BASE_COMMIT" ]]; then
-            echo "::error::The selected revision must descend from vLLM $VLLM_BASE_VERSION ($VLLM_BASE_COMMIT)."
+          base="$VLLM_BASE_REPOSITORY:$BASE_TAG"
+          manifest="$(docker buildx imagetools inspect "$base" --format '{{json .Manifest}}')"
+          digest="$(jq -er '.digest' <<< "$manifest")"
+
+          source_commit() {
+            local platform_digest
+            platform_digest="$(jq -er --arg arch "$1" '
+              [.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch)]
+              | if length == 1 then .[0].digest else error("Expected one linux/\($arch) image") end
+            ' <<< "$manifest")" || return
+            docker buildx imagetools inspect "$VLLM_BASE_REPOSITORY@$platform_digest" --format '{{json .Image}}' |
+              jq -er '
+                [.config.Labels["org.opencontainers.image.revision"],
+                 (.config.Env[]? | select(startswith("VLLM_BUILD_COMMIT=")) | sub("^VLLM_BUILD_COMMIT="; ""))]
+                | map(strings | ascii_downcase | select(test("^[a-f0-9]{40}$"))) | unique
+                | if length == 1 then .[0] else error("Missing or inconsistent vLLM source commit") end
+              '
+          }
+
+          base_commit="$(source_commit amd64)"
+          arm_commit="$(source_commit arm64)"
+          if [[ "$base_commit" != "$arm_commit" ]]; then
+            echo '::error::The AMD64 and ARM64 base images must use the same vLLM source commit.'
+            exit 1
+          fi
+          printf 'image=%s\ncommit=%s\n' "$base@$digest" "$base_commit" >> "$GITHUB_OUTPUT"
+
+      - name: Collect Python changes from the selected source commit
+        id: overlay
+        shell: bash
+        env:
+          BASE_COMMIT: ${{ steps.base.outputs.commit }}
+          VLLM_SHA: ${{ inputs.vllm-sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          commit="${VLLM_SHA,,}"
+          merge_base="$(curl --fail --silent --show-error --retry 3 --max-time 30 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$VLLM_REPOSITORY/compare/$BASE_COMMIT...$commit?per_page=1" |
+            jq -er '.merge_base_commit.sha')"
+          if [[ "$merge_base" != "$BASE_COMMIT" ]]; then
+            echo "::error::The selected revision must descend from the base image's source commit ($BASE_COMMIT)."
             exit 1
           fi
 
@@ -59,9 +99,9 @@ jobs:
           trap 'rm -rf "$scratch"' EXIT
           git -C "$scratch" init --bare --quiet
           git -C "$scratch" fetch --depth=1 --no-tags \
-            "https://github.com/$VLLM_REPOSITORY.git" "$VLLM_BASE_COMMIT" "$commit"
+            "https://github.com/$VLLM_REPOSITORY.git" "$BASE_COMMIT" "$commit"
           git -C "$scratch" diff --name-status --no-renames -z \
-            "$VLLM_BASE_COMMIT" "$commit" > "$scratch/changes"
+            "$BASE_COMMIT" "$commit" > "$scratch/changes"
 
           overlay="$(mktemp -d "$RUNNER_TEMP/vllm-overlay.XXXXXX")"
           mkdir "$overlay/files"
@@ -89,7 +129,7 @@ jobs:
             echo 'The selected revision contains no vLLM Python changes' >&2
             exit 1
           fi
-          printf 'tag=%s\npath=%s\n' "$tag" "$overlay" >> "$GITHUB_OUTPUT"
+          printf 'path=%s\n' "$overlay" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -115,6 +155,7 @@ jobs:
             runner: [self-hosted, Linux, ARM64]
     env:
       ARCH: ${{ matrix.arch }}
+      BASE_IMAGE: ${{ needs.meta.outputs.base-image }}
       BUILD_TAG: build-${{ github.run_id }}-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v5
@@ -129,11 +170,10 @@ jobs:
       - name: Build and smoke test the overlay
         shell: bash
         run: |
-          base_image="docker.io/vllm/vllm-openai:$VLLM_BASE_VERSION@$VLLM_BASE_DIGEST"
           base_tag="vllm-overlay-base:$BUILD_TAG"
           build_image="$IMAGE:$BUILD_TAG"
-          docker pull --platform "linux/$ARCH" "$base_image"
-          docker tag "$base_image" "$base_tag"
+          docker pull --platform "linux/$ARCH" "$BASE_IMAGE"
+          docker tag "$BASE_IMAGE" "$base_tag"
           trap 'docker image rm "$base_tag" >/dev/null' EXIT
           docker buildx build --builder default --load --provenance=false --network none \
             --file docker/vllm/Dockerfile --platform "linux/$ARCH" \
@@ -154,7 +194,7 @@ jobs:
 
   manifest:
     name: Publish multi-arch vLLM image
-    needs: [meta, build]
+    needs: build
     runs-on: [self-hosted, Linux, X64]
     permissions:
       packages: write
@@ -168,7 +208,7 @@ jobs:
 
       - name: Publish image tag
         env:
-          TAG: ${{ needs.meta.outputs.tag }}
+          TAG: ${{ inputs.output-tag }}
         run: |
           docker buildx imagetools create --tag "$IMAGE:$TAG" \
             "$IMAGE:build-$GITHUB_RUN_ID-amd64" \
