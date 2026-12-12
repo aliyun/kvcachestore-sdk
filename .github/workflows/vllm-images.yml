@@ -2,6 +2,8 @@ name: vllm-images
 run-name: "vllm:${{ inputs.vllm-ref || 'main' }}${{ inputs.tag && format(' tag:{0}', inputs.tag) || '' }}"
 
 on:
+  push:
+    branches: [gtt/vllm-images-test]
   workflow_dispatch:
     inputs:
       vllm-ref:
