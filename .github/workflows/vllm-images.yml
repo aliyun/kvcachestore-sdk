@@ -1,7 +1,9 @@
 name: vllm-images
-run-name: "vllm:${{ inputs.output-tag }} from ${{ inputs.base-tag }}"
+run-name: "vllm:${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c' }} from ${{ inputs.base-tag || 'nightly-c6a0f5563f33f071335ab1956f5b27dbfa4b9102' }}"
 
 on:
+  push:
+    branches: [gtt/vllm-pr40-overlay-test]
   workflow_dispatch:
     inputs:
       base-tag:
@@ -23,7 +25,7 @@ permissions:
 env:
   IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/kvcs/vllm
   BUILD_TAG: _build-${{ github.run_id }}
-  VLLM_SHA: ${{ inputs.vllm-sha }}
+  VLLM_SHA: ${{ inputs.vllm-sha || '6bd44f0c26e77c6e9a24e9031aff6bc2c5d6f4b8' }}
   VLLM_REPOSITORY: vllm-project/vllm
   VLLM_BASE_REPOSITORY: docker.io/vllm/vllm-openai
 
@@ -41,8 +43,8 @@ jobs:
       - name: Resolve the pinned base and collect Python changes
         id: overlay
         env:
-          BASE_TAG: ${{ inputs.base-tag }}
-          OUTPUT_TAG: ${{ inputs.output-tag }}
+          BASE_TAG: ${{ inputs.base-tag || 'nightly-c6a0f5563f33f071335ab1956f5b27dbfa4b9102' }}
+          OUTPUT_TAG: ${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash docker/vllm/prepare-overlay.sh
 
@@ -104,6 +106,19 @@ jobs:
           docker run --rm --network none --entrypoint python3 "$image" -c \
             'import torch, vllm; assert torch.version.cuda; print(f"vLLM {vllm.__version__}, CUDA {torch.version.cuda}")'
 
+      - name: Verify the overlaid vLLM module
+        shell: bash
+        run: |
+          docker run --rm --network none --entrypoint python3 "$IMAGE_REPO:$BUILD_TAG-$ARCH" -c '
+            import vllm.config.model as model
+            from hashlib import sha1
+            from pathlib import Path
+            source = Path(model.__file__).read_bytes()
+            blob = sha1(f"blob {len(source)}\0".encode() + source).hexdigest()
+            assert blob == "fbe42f0b59f1b363282a905eabe8eb67b084dab8", blob
+            print(f"Verified vLLM overlay blob {blob}")
+          '
+
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -130,7 +145,7 @@ jobs:
 
       - name: Publish the image tag
         env:
-          TAG: ${{ inputs.output-tag }}
+          TAG: ${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c' }}
         run: |
           docker buildx imagetools create \
             --tag "$IMAGE_REPO:$TAG" \
