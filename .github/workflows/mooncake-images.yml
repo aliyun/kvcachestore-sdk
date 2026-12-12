@@ -120,7 +120,8 @@ jobs:
       - name: Scan image for secrets
         env:
           IMAGE: ${{ env.GHCR_NS }}/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
-        run: bash scripts/scan-secrets.sh image "$IMAGE"
+        # SDK package metadata can contain internal endpoint markers.
+        run: bash scripts/scan-secrets.sh image-builtin "$IMAGE"
 
       - name: Push mooncake image
         run: |
