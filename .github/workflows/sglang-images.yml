@@ -1,0 +1,132 @@
+name: sglang-images
+run-name: "sglang:${{ inputs.sglang-ref }} tag:${{ inputs.tag }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      sglang-ref:
+        description: 'Upstream SGLang branch, tag, or full commit SHA'
+        type: string
+        required: true
+        default: main
+      tag:
+        description: 'GHCR image tag to publish'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/kvcs/sglang
+  BUILD_TAG: _build-${{ github.run_id }}
+
+jobs:
+  source:
+    name: Resolve SGLang source
+    runs-on: [self-hosted, Linux, X64]
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Validate image tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Expected a Docker tag starting with a letter or digit"
+            exit 2
+          fi
+
+      - uses: actions/checkout@v5
+        with:
+          repository: sgl-project/sglang
+          ref: ${{ inputs.sglang-ref }}
+          persist-credentials: false
+
+      - name: Record the upstream commit
+        id: source
+        run: |
+          if ! grep -qE '^ARG[[:space:]]+BRANCH_TYPE([[:space:]]|=|$)' docker/Dockerfile; then
+            echo "::error::The selected SGLang Dockerfile must support BRANCH_TYPE=local"
+            exit 2
+          fi
+          commit=$(git rev-parse HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build SGLang (${{ matrix.arch }})
+    needs: source
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: [self-hosted, Linux, X64]
+          - arch: arm64
+            runner: [self-hosted, Linux, ARM64]
+    env:
+      ARCH: ${{ matrix.arch }}
+      SGLANG_COMMIT: ${{ needs.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: sgl-project/sglang
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+
+      - name: Build with the upstream CUDA Dockerfile
+        run: |
+          docker buildx build \
+            --file docker/Dockerfile \
+            --target framework_final \
+            --platform "linux/$ARCH" \
+            --build-arg BRANCH_TYPE=local \
+            --build-arg "SGLANG_BUILD_COMMIT=$SGLANG_COMMIT" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --load \
+            --provenance=false \
+            --tag "$IMAGE_REPO:$BUILD_TAG-$ARCH" \
+            .
+
+      - name: Smoke test
+        run: |
+          docker run --rm --entrypoint python3 "$IMAGE_REPO:$BUILD_TAG-$ARCH" \
+            -c 'import sglang; print(sglang.__version__)'
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the architecture image
+        run: docker push "$IMAGE_REPO:$BUILD_TAG-$ARCH"
+
+  manifest:
+    name: Publish the multi-arch image
+    needs: build
+    runs-on: [self-hosted, Linux, X64]
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the image tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          docker buildx imagetools create \
+            --tag "$IMAGE_REPO:$TAG" \
+            "$IMAGE_REPO:$BUILD_TAG-amd64" \
+            "$IMAGE_REPO:$BUILD_TAG-arm64"
