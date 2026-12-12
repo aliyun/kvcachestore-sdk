@@ -1,0 +1,131 @@
+name: vllm-images
+run-name: "vllm:${{ inputs.vllm-ref || 'main' }}${{ inputs.tag && format(' tag:{0}', inputs.tag) || '' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      vllm-ref:
+        description: 'Upstream vLLM branch, tag, full commit SHA, or refs/pull/<number>/head.'
+        type: string
+        default: main
+      tag:
+        description: 'GHCR image tag. Defaults to the first 12 characters of the vLLM commit SHA.'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/kvcs/vllm
+  VLLM_REPOSITORY: vllm-project/vllm
+
+jobs:
+  meta:
+    name: Resolve vLLM commit and tag
+    runs-on: [self-hosted, Linux, X64]
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Resolve vLLM commit and tag
+        id: meta
+        shell: bash
+        env:
+          VLLM_REF: ${{ inputs.vllm-ref || 'main' }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ -n "$TAG" && ! "$TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo 'Invalid Docker tag' >&2
+            exit 1
+          fi
+          git check-ref-format --allow-onelevel "$VLLM_REF"
+          source_dir="$(mktemp -d)"
+          trap 'rm -rf "$source_dir"' EXIT
+          git init --quiet "$source_dir"
+          git -C "$source_dir" fetch --depth=1 --filter=tree:0 --no-tags \
+            "https://github.com/$VLLM_REPOSITORY.git" "$VLLM_REF"
+          commit="$(git -C "$source_dir" rev-parse 'FETCH_HEAD^{commit}')"
+          tag="${TAG:-${commit:0:12}}"
+          echo "Building vLLM $VLLM_REF at $commit as $IMAGE:$tag"
+          printf 'commit=%s\ntag=%s\n' "$commit" "$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build vLLM (${{ matrix.arch }})
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: [self-hosted, Linux, X64]
+          - arch: arm64
+            runner: [self-hosted, Linux, ARM64]
+    env:
+      ARCH: ${{ matrix.arch }}
+      COMMIT: ${{ needs.meta.outputs.commit }}
+      BUILD_TAG: build-${{ github.run_id }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ env.VLLM_REPOSITORY }}
+          ref: ${{ needs.meta.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build and smoke test the CUDA image
+        shell: bash
+        run: |
+          build_image="$IMAGE:$BUILD_TAG"
+          build_args=()
+          if [[ "$ARCH" == arm64 ]]; then
+            # Use the ARM64 counterpart of the builder pinned by this vLLM ref.
+            base_tag="$(sed -n 's/^ARG BUILD_BASE_IMAGE=pytorch\/manylinux2_28-builder:\([^[:space:]]*\).*/\1/p' docker/Dockerfile)"
+            if [[ -n "$base_tag" ]]; then
+              build_args+=(--build-arg "BUILD_BASE_IMAGE=pytorch/manylinuxaarch64-builder:$base_tag")
+            fi
+          fi
+          docker buildx build --load --provenance=false \
+            --file docker/Dockerfile --target vllm-openai --platform "linux/$ARCH" \
+            --build-arg max_jobs=16 --build-arg nvcc_threads=2 \
+            --build-arg "VLLM_BUILD_COMMIT=$COMMIT" "${build_args[@]}" \
+            --tag "$build_image" .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$build_image")" = "linux/$ARCH"
+          docker run --rm --network none --entrypoint python3 "$build_image" -c \
+            'import torch, vllm; assert torch.version.cuda; print(f"vLLM {vllm.__version__}, CUDA {torch.version.cuda}")'
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push architecture image
+        run: docker push "$IMAGE:$BUILD_TAG"
+
+  manifest:
+    name: Publish multi-arch vLLM image
+    needs: [meta, build]
+    runs-on: [self-hosted, Linux, X64]
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish image tag
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:$TAG" \
+            "$IMAGE:build-$GITHUB_RUN_ID-amd64" \
+            "$IMAGE:build-$GITHUB_RUN_ID-arm64"
