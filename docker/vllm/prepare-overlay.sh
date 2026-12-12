@@ -49,30 +49,24 @@ git -C "$scratch" fetch --depth=1 --no-tags \
 git -C "$scratch" diff --raw --no-abbrev --no-renames -z \
   "$base_commit" "$commit" > "$scratch/changes"
 
-overlay="$(mktemp -d "$RUNNER_TEMP/vllm-overlay.XXXXXX")"
-mkdir "$overlay/files"
-touch "$overlay/deleted.txt"
 while IFS= read -r -d '' change && IFS= read -r -d '' path; do
   [[ "$path" == docs/* || "$path" == tests/* || "$path" == .buildkite/test_areas/* ]] && continue
   if [[ ! "$path" =~ ^vllm/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.py$ ]]; then
     echo "::error::The image only supports Python runtime changes. Unsupported path: $path"
     exit 1
   fi
-  relative="${path#vllm/}"
-  read -r _ mode _ blob status <<< "$change"
-  if [[ "$status" == D ]]; then
-    printf '%s\n' "$relative" >> "$overlay/deleted.txt"
-  else
-    if [[ "$mode" != 100644 && "$mode" != 100755 ]]; then
-      echo "::error::The overlay requires regular Python files: $path"
-      exit 1
-    fi
-    mkdir -p "$overlay/files/$(dirname "$relative")"
-    git -C "$scratch" cat-file blob "$blob" > "$overlay/files/$relative"
+  read -r _ mode _ _ _ <<< "$change"
+  if [[ "$mode" != 000000 && "$mode" != 100644 && "$mode" != 100755 ]]; then
+    echo "::error::The overlay requires regular Python files: $path"
+    exit 1
   fi
 done < "$scratch/changes"
-if [[ ! -s "$overlay/deleted.txt" && -z "$(find "$overlay/files" -type f -print -quit)" ]]; then
-  echo 'The selected revision contains no vLLM Python changes' >&2
+
+overlay="$(mktemp -d "$RUNNER_TEMP/vllm-overlay.XXXXXX")"
+git -C "$scratch" diff --binary --no-renames --relative=vllm \
+  "$base_commit" "$commit" > "$overlay/changes.patch"
+if [[ ! -s "$overlay/changes.patch" ]]; then
+  echo '::error::The selected revision contains no vLLM Python changes.'
   exit 1
 fi
 
