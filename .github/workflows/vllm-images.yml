@@ -32,103 +32,24 @@ jobs:
     name: Prepare the vLLM overlay
     runs-on: [self-hosted, Linux, X64]
     outputs:
-      base-image: ${{ steps.base.outputs.image }}
+      base-image: ${{ steps.overlay.outputs.base-image }}
     steps:
-      - name: Resolve the official base image and its source commit
-        id: base
-        shell: bash
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Resolve the pinned base and collect Python changes
+        id: overlay
         env:
           BASE_TAG: ${{ inputs.base-tag }}
-          TAG: ${{ inputs.output-tag }}
-        run: |
-          tag_pattern='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
-          if [[ ! "$BASE_TAG" =~ $tag_pattern || ! "$TAG" =~ $tag_pattern ]]; then
-            echo '::error::base-tag and output-tag must be valid Docker tags.'
-            exit 1
-          fi
-          if [[ ! "$VLLM_SHA" =~ ^[a-fA-F0-9]{40}$ ]]; then
-            echo '::error::vllm-sha must be a full commit SHA.'
-            exit 1
-          fi
-
-          base="$VLLM_BASE_REPOSITORY:$BASE_TAG"
-          metadata="$(docker buildx imagetools inspect "$base" \
-            --format '{"manifest":{{json .Manifest}},"images":{{json .Image}}}' | jq -er '
-              def source_commit($arch):
-                if ([.manifest.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch)] | length) != 1
-                then error("Expected one linux/\($arch) image")
-                else .images[] | select(.os == "linux" and .architecture == $arch) | .config
-                end
-                | [.Labels["org.opencontainers.image.revision"],
-                   (.Env[]? | select(startswith("VLLM_BUILD_COMMIT=")) | ltrimstr("VLLM_BUILD_COMMIT="))]
-                | map(strings | ascii_downcase | select(test("^[a-f0-9]{40}$"))) | unique
-                | if length == 1 then .[0] else error("Missing or inconsistent source commit for linux/\($arch)") end;
-              [source_commit("amd64")] as $amd
-              | [source_commit("arm64")] as $arm
-              | if ($amd | length) == 1 and $amd == $arm
-                then [.manifest.digest, $amd[0]] | @tsv
-                else error("AMD64 and ARM64 must use the same vLLM source commit") end
-            ')"
-          read -r digest commit <<< "$metadata"
-          printf 'image=%s\ncommit=%s\n' "$base@$digest" "$commit" >> "$GITHUB_OUTPUT"
-
-      - name: Collect Python changes from the selected source commit
-        id: overlay
-        shell: bash
-        env:
-          BASE_COMMIT: ${{ steps.base.outputs.commit }}
+          OUTPUT_TAG: ${{ inputs.output-tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          commit="${VLLM_SHA,,}"
-          merge_base="$(curl --fail --silent --show-error --retry 3 --max-time 30 \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/$VLLM_REPOSITORY/compare/$BASE_COMMIT...$commit?per_page=1" |
-            jq -er '.merge_base_commit.sha')"
-          if [[ "$merge_base" != "$BASE_COMMIT" ]]; then
-            echo "::error::The selected revision must descend from the base image's source commit ($BASE_COMMIT)."
-            exit 1
-          fi
-
-          scratch="$(mktemp -d)"
-          trap 'rm -rf "$scratch"' EXIT
-          git -C "$scratch" init --bare --quiet
-          git -C "$scratch" fetch --depth=1 --no-tags \
-            "https://github.com/$VLLM_REPOSITORY.git" "$BASE_COMMIT" "$commit"
-          git -C "$scratch" diff --raw --no-abbrev --no-renames -z \
-            "$BASE_COMMIT" "$commit" > "$scratch/changes"
-
-          overlay="$(mktemp -d "$RUNNER_TEMP/vllm-overlay.XXXXXX")"
-          mkdir "$overlay/files"
-          touch "$overlay/deleted.txt"
-          while IFS= read -r -d '' change && IFS= read -r -d '' path; do
-            [[ "$path" == docs/* || "$path" == tests/* ]] && continue
-            if [[ ! "$path" =~ ^vllm/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.py$ ]]; then
-              echo "::error::The image only supports Python runtime changes. Unsupported path: $path"
-              exit 1
-            fi
-            relative="${path#vllm/}"
-            read -r _ mode _ blob status <<< "$change"
-            if [[ "$status" == D ]]; then
-              printf '%s\n' "$relative" >> "$overlay/deleted.txt"
-            else
-              if [[ "$mode" != 100644 && "$mode" != 100755 ]]; then
-                echo "::error::The overlay requires regular Python files: $path"
-                exit 1
-              fi
-              mkdir -p "$overlay/files/$(dirname "$relative")"
-              git -C "$scratch" cat-file blob "$blob" > "$overlay/files/$relative"
-            fi
-          done < "$scratch/changes"
-          if [[ ! -s "$overlay/deleted.txt" && -z "$(find "$overlay/files" -type f -print -quit)" ]]; then
-            echo 'The selected revision contains no vLLM Python changes' >&2
-            exit 1
-          fi
-          printf 'path=%s\n' "$overlay" >> "$GITHUB_OUTPUT"
+        run: bash docker/vllm/prepare-overlay.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: vllm-overlay
-          path: ${{ steps.overlay.outputs.path }}
+          path: ${{ steps.overlay.outputs.overlay-dir }}
           if-no-files-found: error
 
   build:
