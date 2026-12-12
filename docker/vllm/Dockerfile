@@ -8,4 +8,7 @@ LABEL org.opencontainers.image.source=$IMAGE_SOURCE \
 
 RUN --mount=type=bind,target=/overlay \
     package="$(python3 -c 'from importlib.metadata import distribution; print(distribution("vllm").locate_file("vllm"))')" \
-    && git -C "$package" apply /overlay/changes.patch
+    && tar -xOf /overlay/changes.tar deleted.txt > /tmp/vllm-deleted.txt \
+    && while IFS= read -r path; do rm -f "$package/$path"; done < /tmp/vllm-deleted.txt \
+    && tar -xf /overlay/changes.tar --strip-components=1 -C "$package" \
+    && rm /tmp/vllm-deleted.txt

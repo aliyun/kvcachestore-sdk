@@ -49,6 +49,8 @@ git -C "$scratch" fetch --depth=1 --no-tags \
 git -C "$scratch" diff --raw --no-abbrev --no-renames -z \
   "$base_commit" "$commit" > "$scratch/changes"
 
+files=()
+touch "$scratch/deleted.txt"
 while IFS= read -r -d '' change && IFS= read -r -d '' path; do
   [[ "$path" == docs/* || "$path" == tests/* || "$path" == .buildkite/test_areas/* ]] && continue
   if [[ ! "$path" =~ ^vllm/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.py$ ]]; then
@@ -56,16 +58,20 @@ while IFS= read -r -d '' change && IFS= read -r -d '' path; do
     exit 1
   fi
   read -r _ mode _ _ _ <<< "$change"
-  if [[ "$mode" != 000000 && "$mode" != 100644 && "$mode" != 100755 ]]; then
-    echo "::error::The overlay requires regular Python files: $path"
-    exit 1
-  fi
+  case "$mode" in
+    000000) printf '%s\n' "${path#vllm/}" >> "$scratch/deleted.txt" ;;
+    100644|100755) files+=("$path") ;;
+    *) echo "::error::The overlay requires regular Python files: $path"; exit 1 ;;
+  esac
 done < "$scratch/changes"
 
 overlay="$(mktemp -d "$RUNNER_TEMP/vllm-overlay.XXXXXX")"
-git -C "$scratch" diff --binary --no-renames --relative=vllm \
-  "$base_commit" "$commit" > "$overlay/changes.patch"
-if [[ ! -s "$overlay/changes.patch" ]]; then
+if (( ${#files[@]} )); then
+  git -C "$scratch" archive --format=tar --add-file="$scratch/deleted.txt" \
+    "$commit" -- "${files[@]}" > "$overlay/changes.tar"
+elif [[ -s "$scratch/deleted.txt" ]]; then
+  tar -cf "$overlay/changes.tar" -C "$scratch" deleted.txt
+else
   echo '::error::The selected revision contains no vLLM Python changes.'
   exit 1
 fi
