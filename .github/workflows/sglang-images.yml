@@ -1,7 +1,9 @@
 name: sglang-images
-run-name: "sglang:${{ inputs.sglang-ref }} tag:${{ inputs.tag }}"
+run-name: "sglang:${{ inputs.sglang-ref || '9e264018c5ba7f26fd83c2e57e5f8220da24266e' }} tag:${{ inputs.tag || format('ci-9e264018-{0}', github.run_id) }}"
 
 on:
+  push:
+    branches: [gtt/sglang-images-test]
   workflow_dispatch:
     inputs:
       sglang-ref:
@@ -30,7 +32,7 @@ jobs:
     steps:
       - name: Validate image tag
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || format('ci-9e264018-{0}', github.run_id) }}
         run: |
           if [[ ! "$TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$ ]]; then
             echo "::error::Expected a Docker tag starting with a letter or digit"
@@ -40,7 +42,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: sgl-project/sglang
-          ref: ${{ inputs.sglang-ref }}
+          ref: ${{ inputs.sglang-ref || '9e264018c5ba7f26fd83c2e57e5f8220da24266e' }}
           persist-credentials: false
 
       - name: Record the upstream commit
@@ -123,7 +125,7 @@ jobs:
 
       - name: Publish the image tag
         env:
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || format('ci-9e264018-{0}', github.run_id) }}
         run: |
           docker buildx imagetools create \
             --tag "$IMAGE_REPO:$TAG" \
