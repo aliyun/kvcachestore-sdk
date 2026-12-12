@@ -1,5 +1,5 @@
 name: vllm-images
-run-name: "vllm:${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c-patch' }} from ${{ inputs.base-tag || 'nightly-c6a0f5563f33f071335ab1956f5b27dbfa4b9102' }}"
+run-name: "vllm:${{ inputs.output-tag || '0.33.0-pr73828-b2f3382c' }} from ${{ inputs.base-tag || 'v0.33.0' }}"
 
 on:
   push:
@@ -25,7 +25,7 @@ permissions:
 env:
   IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/kvcs/vllm
   BUILD_TAG: _build-${{ github.run_id }}
-  VLLM_SHA: ${{ inputs.vllm-sha || '6bd44f0c26e77c6e9a24e9031aff6bc2c5d6f4b8' }}
+  VLLM_SHA: ${{ inputs.vllm-sha || 'b2f3382c0ded1ce7e52fea45306a1a3c1ffca3f4' }}
   VLLM_REPOSITORY: vllm-project/vllm
   VLLM_BASE_REPOSITORY: docker.io/vllm/vllm-openai
 
@@ -43,8 +43,8 @@ jobs:
       - name: Resolve the pinned base and collect Python changes
         id: overlay
         env:
-          BASE_TAG: ${{ inputs.base-tag || 'nightly-c6a0f5563f33f071335ab1956f5b27dbfa4b9102' }}
-          OUTPUT_TAG: ${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c-patch' }}
+          BASE_TAG: ${{ inputs.base-tag || 'v0.33.0' }}
+          OUTPUT_TAG: ${{ inputs.output-tag || '0.33.0-pr73828-b2f3382c' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash docker/vllm/prepare-overlay.sh
 
@@ -106,18 +106,48 @@ jobs:
           docker run --rm --network none --entrypoint python3 "$image" -c \
             'import torch, vllm; assert torch.version.cuda; print(f"vLLM {vllm.__version__}, CUDA {torch.version.cuda}")'
 
-      - name: Verify the overlaid vLLM module
+      - name: Verify Mooncake DummyClient overlay
         shell: bash
         run: |
-          docker run --rm --network none --entrypoint python3 "$IMAGE_REPO:$BUILD_TAG-$ARCH" -c '
-            import vllm.config.model as model
-            from hashlib import sha1
-            from pathlib import Path
-            source = Path(model.__file__).read_bytes()
-            blob = sha1(f"blob {len(source)}\0".encode() + source).hexdigest()
-            assert blob == "fbe42f0b59f1b363282a905eabe8eb67b084dab8", blob
-            print(f"Verified vLLM overlay blob {blob}")
-          '
+          docker run --rm -i --network none --entrypoint python3 "$IMAGE_REPO:$BUILD_TAG-$ARCH" - <<'PYTHON'
+          import json
+          from hashlib import sha1
+          from pathlib import Path
+          from tempfile import NamedTemporaryFile
+          from unittest.mock import Mock, call
+
+          from vllm.distributed import mooncake_store
+          from vllm.distributed.kv_transfer.kv_connector.v1.mooncake.store import (
+              dummy_store,
+              worker,
+          )
+
+          for module, expected in (
+              (mooncake_store, "dea37b49783b1c15d208ba8e58aed26d6c991fda"),
+              (worker, "71a5d2c75b40317ec91046c26d66c859d2179460"),
+              (dummy_store, "1a69ac6119493bff433d5eff0b7e176dad3725e5"),
+          ):
+              source = Path(module.__file__).read_bytes()
+              assert sha1(f"blob {len(source)}\0".encode() + source).hexdigest() == expected, module.__name__
+
+          with NamedTemporaryFile(mode="w") as config_file:
+              json.dump({"mode": "dummy-client", "local_buffer_size": 256}, config_file)
+              config_file.flush()
+              config = mooncake_store.MooncakeStoreConfig.from_file(config_file.name)
+          assert config.mode == "dummy-client" and config.global_segment_size == 0
+
+          client = Mock()
+          client.setup_dummy.return_value = 0
+          client.batch_get_into_multi_buffers.side_effect = [[128], [128]]
+          store = dummy_store.MooncakeDummyStore(client, config)
+          client.setup_dummy.assert_called_once_with(0, 256, config.client_server_address)
+          assert store.batch_get_into_multi_buffers(["a", "b"], [[1], [2]], [[128], [128]]) == [128, 128]
+          assert client.batch_get_into_multi_buffers.call_args_list == [
+              call(["a"], [[1]], [[128]]),
+              call(["b"], [[2]], [[128]]),
+          ]
+          print("Verified PR #73828 Python files, DummyClient initialization, and batch splitting")
+          PYTHON
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -145,7 +175,7 @@ jobs:
 
       - name: Publish the image tag
         env:
-          TAG: ${{ inputs.output-tag || 'nightly-pr71719-6bd44f0c-patch' }}
+          TAG: ${{ inputs.output-tag || '0.33.0-pr73828-b2f3382c' }}
         run: |
           docker buildx imagetools create \
             --tag "$IMAGE_REPO:$TAG" \
