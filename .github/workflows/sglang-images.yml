@@ -83,6 +83,7 @@ jobs:
         run: |
           docker buildx build \
             --file docker/Dockerfile \
+            --target framework_final \
             --platform "linux/$ARCH" \
             --build-arg BRANCH_TYPE=local \
             --build-arg "SGLANG_BUILD_COMMIT=$SGLANG_COMMIT" \
