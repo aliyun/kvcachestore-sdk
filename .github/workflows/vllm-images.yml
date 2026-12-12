@@ -1,15 +1,12 @@
 name: vllm-images
-run-name: "vllm:${{ inputs.vllm-ref || 'main' }}${{ inputs.tag && format(' tag:{0}', inputs.tag) || '' }}"
+run-name: "vllm v0.33.0 overlay (${{ inputs.vllm-ref }})"
 
 on:
   workflow_dispatch:
     inputs:
       vllm-ref:
-        description: 'Upstream vLLM branch, tag, full commit SHA, or refs/pull/<number>/head.'
-        type: string
-        default: main
-      tag:
-        description: 'GHCR image tag. Defaults to the first 12 characters of the vLLM commit SHA.'
+        description: 'Full commit SHA or vllm-project/vllm PR number with Python-only runtime changes based on v0.33.0.'
+        required: true
         type: string
 
 permissions:
@@ -18,42 +15,93 @@ permissions:
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/kvcs/vllm
   VLLM_REPOSITORY: vllm-project/vllm
+  VLLM_BASE_VERSION: v0.33.0
+  VLLM_BASE_COMMIT: 4ba787ec9959e566d3b587a796dff07673324da5
+  VLLM_BASE_DIGEST: sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
 
 jobs:
   meta:
-    name: Resolve vLLM commit and tag
+    name: Prepare the vLLM overlay
     runs-on: [self-hosted, Linux, X64]
     outputs:
-      commit: ${{ steps.meta.outputs.commit }}
-      tag: ${{ steps.meta.outputs.tag }}
+      tag: ${{ steps.overlay.outputs.tag }}
     steps:
-      - name: Resolve vLLM commit and tag
-        id: meta
+      - name: Collect Python changes from the release-based revision
+        id: overlay
         shell: bash
         env:
-          VLLM_REF: ${{ inputs.vllm-ref || 'main' }}
-          TAG: ${{ inputs.tag }}
+          VLLM_REF: ${{ inputs.vllm-ref }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [[ -n "$TAG" && ! "$TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
-            echo 'Invalid Docker tag' >&2
+          api() {
+            curl --fail --silent --show-error --retry 3 --max-time 30 \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$VLLM_REPOSITORY/$1"
+          }
+          if [[ "$VLLM_REF" =~ ^[1-9][0-9]*$ ]]; then
+            commit="$(api "pulls/$VLLM_REF" | jq -er '.head.sha')"
+            tag="$VLLM_BASE_VERSION-pr$VLLM_REF-${commit:0:12}"
+          elif [[ "$VLLM_REF" =~ ^[a-fA-F0-9]{40}$ ]]; then
+            commit="${VLLM_REF,,}"
+            tag="$VLLM_BASE_VERSION-${commit:0:12}"
+          else
+            echo 'vllm-ref must be a full commit SHA or a PR number' >&2
             exit 1
           fi
-          git check-ref-format --allow-onelevel "$VLLM_REF"
-          source_dir="$(mktemp -d)"
-          trap 'rm -rf "$source_dir"' EXIT
-          git init --quiet "$source_dir"
-          git -C "$source_dir" fetch --depth=1 --filter=tree:0 --no-tags \
-            "https://github.com/$VLLM_REPOSITORY.git" "$VLLM_REF"
-          commit="$(git -C "$source_dir" rev-parse 'FETCH_HEAD^{commit}')"
-          tag="${TAG:-${commit:0:12}}"
-          echo "Building vLLM $VLLM_REF at $commit as $IMAGE:$tag"
-          printf 'commit=%s\ntag=%s\n' "$commit" "$tag" >> "$GITHUB_OUTPUT"
+
+          merge_base="$(api "compare/$VLLM_BASE_COMMIT...$commit?per_page=1" | jq -er '.merge_base_commit.sha')"
+          if [[ "$merge_base" != "$VLLM_BASE_COMMIT" ]]; then
+            echo "::error::The selected revision must descend from vLLM $VLLM_BASE_VERSION ($VLLM_BASE_COMMIT)."
+            exit 1
+          fi
+
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          git -C "$scratch" init --bare --quiet
+          git -C "$scratch" fetch --depth=1 --no-tags \
+            "https://github.com/$VLLM_REPOSITORY.git" "$VLLM_BASE_COMMIT" "$commit"
+          git -C "$scratch" diff --name-status --no-renames -z \
+            "$VLLM_BASE_COMMIT" "$commit" > "$scratch/changes"
+
+          overlay="$(mktemp -d "$RUNNER_TEMP/vllm-overlay.XXXXXX")"
+          mkdir "$overlay/files"
+          touch "$overlay/deleted.txt"
+          while IFS= read -r -d '' status && IFS= read -r -d '' path; do
+            [[ "$path" == docs/* || "$path" == tests/* ]] && continue
+            if [[ ! "$path" =~ ^vllm/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.py$ ]]; then
+              echo "::error::The image only supports Python runtime changes. Unsupported path: $path"
+              exit 1
+            fi
+            relative="${path#vllm/}"
+            if [[ "$status" == D ]]; then
+              printf '%s\n' "$relative" >> "$overlay/deleted.txt"
+            else
+              mode="$(git -C "$scratch" ls-tree --format='%(objectmode)' "$commit" -- "$path")"
+              if [[ "$mode" != 100644 && "$mode" != 100755 ]]; then
+                echo "::error::The overlay requires regular Python files: $path"
+                exit 1
+              fi
+              mkdir -p "$overlay/files/$(dirname "$relative")"
+              git -C "$scratch" show "$commit:$path" > "$overlay/files/$relative"
+            fi
+          done < "$scratch/changes"
+          if [[ ! -s "$overlay/deleted.txt" && -z "$(find "$overlay/files" -type f -print -quit)" ]]; then
+            echo 'The selected revision contains no vLLM Python changes' >&2
+            exit 1
+          fi
+          printf 'tag=%s\npath=%s\n' "$tag" "$overlay" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vllm-overlay
+          path: ${{ steps.overlay.outputs.path }}
+          if-no-files-found: error
 
   build:
-    name: Build vLLM (${{ matrix.arch }})
+    name: Build vLLM overlay (${{ matrix.arch }})
     needs: meta
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
@@ -67,37 +115,29 @@ jobs:
             runner: [self-hosted, Linux, ARM64]
     env:
       ARCH: ${{ matrix.arch }}
-      COMMIT: ${{ needs.meta.outputs.commit }}
       BUILD_TAG: build-${{ github.run_id }}-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v5
         with:
-          repository: ${{ env.VLLM_REPOSITORY }}
-          ref: ${{ needs.meta.outputs.commit }}
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Build and smoke test the CUDA image
+      - uses: actions/download-artifact@v4
+        with:
+          name: vllm-overlay
+          path: build-context
+
+      - name: Build and smoke test the overlay
         shell: bash
         run: |
+          base_image="docker.io/vllm/vllm-openai:$VLLM_BASE_VERSION@$VLLM_BASE_DIGEST"
+          base_tag="vllm-overlay-base:$BUILD_TAG"
           build_image="$IMAGE:$BUILD_TAG"
-          build_args=()
-          if [[ "$ARCH" == arm64 ]]; then
-            # Use the ARM64 counterpart of the builder pinned by this vLLM ref.
-            base_tag="$(sed -n 's/^ARG BUILD_BASE_IMAGE=pytorch\/manylinux2_28-builder:\([^[:space:]]*\).*/\1/p' docker/Dockerfile)"
-            if [[ -n "$base_tag" ]]; then
-              build_args+=(--build-arg "BUILD_BASE_IMAGE=pytorch/manylinuxaarch64-builder:$base_tag")
-            fi
-          fi
-          # Serialize shared uv cache mounts so parallel stages cannot time out on uv locks.
-          # The wheel size check is for PyPI uploads.
-          sed -E 's@(--mount=type=cache,target=/opt/uv/cache)([[:space:]]|$)@\1,sharing=locked\2@g' docker/Dockerfile |
-            docker buildx build --load --provenance=false \
-              --file - --target vllm-openai --platform "linux/$ARCH" \
-              --build-arg max_jobs=16 --build-arg nvcc_threads=2 \
-              --build-arg RUN_WHEEL_CHECK=false \
-              --build-arg "VLLM_BUILD_COMMIT=$COMMIT" "${build_args[@]}" \
-              --tag "$build_image" .
+          docker pull --platform "linux/$ARCH" "$base_image"
+          docker tag "$base_image" "$base_tag"
+          trap 'docker image rm "$base_tag" >/dev/null' EXIT
+          docker buildx build --builder default --load --provenance=false --network none \
+            --file docker/vllm/Dockerfile --platform "linux/$ARCH" \
+            --build-arg "BASE_IMAGE=$base_tag" --tag "$build_image" build-context
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$build_image")" = "linux/$ARCH"
           docker run --rm --network none --entrypoint python3 "$build_image" -c \
             'import torch, vllm; assert torch.version.cuda; print(f"vLLM {vllm.__version__}, CUDA {torch.version.cuda}")'
