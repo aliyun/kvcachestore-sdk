@@ -1,6 +1,11 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
+ARG IMAGE_SOURCE
+ARG VLLM_SHA
+LABEL org.opencontainers.image.source=$IMAGE_SOURCE \
+      org.opencontainers.image.revision=$VLLM_SHA
+
 RUN --mount=type=bind,target=/overlay python3 - <<'PY'
 from importlib.metadata import distribution
 from pathlib import Path

@@ -21,12 +21,14 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/kvcs/vllm
+  IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/kvcs/vllm
+  BUILD_TAG: _build-${{ github.run_id }}
+  VLLM_SHA: ${{ inputs.vllm-sha }}
   VLLM_REPOSITORY: vllm-project/vllm
   VLLM_BASE_REPOSITORY: docker.io/vllm/vllm-openai
 
 jobs:
-  meta:
+  prepare:
     name: Prepare the vLLM overlay
     runs-on: [self-hosted, Linux, X64]
     outputs:
@@ -37,11 +39,10 @@ jobs:
         shell: bash
         env:
           BASE_TAG: ${{ inputs.base-tag }}
-          VLLM_SHA: ${{ inputs.vllm-sha }}
-          OUTPUT_TAG: ${{ inputs.output-tag }}
+          TAG: ${{ inputs.output-tag }}
         run: |
           tag_pattern='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
-          if [[ ! "$BASE_TAG" =~ $tag_pattern || ! "$OUTPUT_TAG" =~ $tag_pattern ]]; then
+          if [[ ! "$BASE_TAG" =~ $tag_pattern || ! "$TAG" =~ $tag_pattern ]]; then
             echo '::error::base-tag and output-tag must be valid Docker tags.'
             exit 1
           fi
@@ -51,38 +52,31 @@ jobs:
           fi
 
           base="$VLLM_BASE_REPOSITORY:$BASE_TAG"
-          manifest="$(docker buildx imagetools inspect "$base" --format '{{json .Manifest}}')"
-          digest="$(jq -er '.digest' <<< "$manifest")"
-
-          source_commit() {
-            local platform_digest
-            platform_digest="$(jq -er --arg arch "$1" '
-              [.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch)]
-              | if length == 1 then .[0].digest else error("Expected one linux/\($arch) image") end
-            ' <<< "$manifest")" || return
-            docker buildx imagetools inspect "$VLLM_BASE_REPOSITORY@$platform_digest" --format '{{json .Image}}' |
-              jq -er '
-                [.config.Labels["org.opencontainers.image.revision"],
-                 (.config.Env[]? | select(startswith("VLLM_BUILD_COMMIT=")) | sub("^VLLM_BUILD_COMMIT="; ""))]
+          metadata="$(docker buildx imagetools inspect "$base" \
+            --format '{"manifest":{{json .Manifest}},"images":{{json .Image}}}' | jq -er '
+              def source_commit($arch):
+                if ([.manifest.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch)] | length) != 1
+                then error("Expected one linux/\($arch) image")
+                else .images[] | select(.os == "linux" and .architecture == $arch) | .config
+                end
+                | [.Labels["org.opencontainers.image.revision"],
+                   (.Env[]? | select(startswith("VLLM_BUILD_COMMIT=")) | ltrimstr("VLLM_BUILD_COMMIT="))]
                 | map(strings | ascii_downcase | select(test("^[a-f0-9]{40}$"))) | unique
-                | if length == 1 then .[0] else error("Missing or inconsistent vLLM source commit") end
-              '
-          }
-
-          base_commit="$(source_commit amd64)"
-          arm_commit="$(source_commit arm64)"
-          if [[ "$base_commit" != "$arm_commit" ]]; then
-            echo '::error::The AMD64 and ARM64 base images must use the same vLLM source commit.'
-            exit 1
-          fi
-          printf 'image=%s\ncommit=%s\n' "$base@$digest" "$base_commit" >> "$GITHUB_OUTPUT"
+                | if length == 1 then .[0] else error("Missing or inconsistent source commit for linux/\($arch)") end;
+              [source_commit("amd64")] as $amd
+              | [source_commit("arm64")] as $arm
+              | if ($amd | length) == 1 and $amd == $arm
+                then [.manifest.digest, $amd[0]] | @tsv
+                else error("AMD64 and ARM64 must use the same vLLM source commit") end
+            ')"
+          read -r digest commit <<< "$metadata"
+          printf 'image=%s\ncommit=%s\n' "$base@$digest" "$commit" >> "$GITHUB_OUTPUT"
 
       - name: Collect Python changes from the selected source commit
         id: overlay
         shell: bash
         env:
           BASE_COMMIT: ${{ steps.base.outputs.commit }}
-          VLLM_SHA: ${{ inputs.vllm-sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           commit="${VLLM_SHA,,}"
@@ -100,29 +94,29 @@ jobs:
           git -C "$scratch" init --bare --quiet
           git -C "$scratch" fetch --depth=1 --no-tags \
             "https://github.com/$VLLM_REPOSITORY.git" "$BASE_COMMIT" "$commit"
-          git -C "$scratch" diff --name-status --no-renames -z \
+          git -C "$scratch" diff --raw --no-abbrev --no-renames -z \
             "$BASE_COMMIT" "$commit" > "$scratch/changes"
 
           overlay="$(mktemp -d "$RUNNER_TEMP/vllm-overlay.XXXXXX")"
           mkdir "$overlay/files"
           touch "$overlay/deleted.txt"
-          while IFS= read -r -d '' status && IFS= read -r -d '' path; do
+          while IFS= read -r -d '' change && IFS= read -r -d '' path; do
             [[ "$path" == docs/* || "$path" == tests/* ]] && continue
             if [[ ! "$path" =~ ^vllm/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.py$ ]]; then
               echo "::error::The image only supports Python runtime changes. Unsupported path: $path"
               exit 1
             fi
             relative="${path#vllm/}"
+            read -r _ mode _ blob status <<< "$change"
             if [[ "$status" == D ]]; then
               printf '%s\n' "$relative" >> "$overlay/deleted.txt"
             else
-              mode="$(git -C "$scratch" ls-tree --format='%(objectmode)' "$commit" -- "$path")"
               if [[ "$mode" != 100644 && "$mode" != 100755 ]]; then
                 echo "::error::The overlay requires regular Python files: $path"
                 exit 1
               fi
               mkdir -p "$overlay/files/$(dirname "$relative")"
-              git -C "$scratch" show "$commit:$path" > "$overlay/files/$relative"
+              git -C "$scratch" cat-file blob "$blob" > "$overlay/files/$relative"
             fi
           done < "$scratch/changes"
           if [[ ! -s "$overlay/deleted.txt" && -z "$(find "$overlay/files" -type f -print -quit)" ]]; then
@@ -138,8 +132,8 @@ jobs:
           if-no-files-found: error
 
   build:
-    name: Build vLLM overlay (${{ matrix.arch }})
-    needs: meta
+    name: Build vLLM (${{ matrix.arch }})
+    needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
@@ -155,8 +149,7 @@ jobs:
             runner: [self-hosted, Linux, ARM64]
     env:
       ARCH: ${{ matrix.arch }}
-      BASE_IMAGE: ${{ needs.meta.outputs.base-image }}
-      BUILD_TAG: build-${{ github.run_id }}-${{ matrix.arch }}
+      BASE_IMAGE: ${{ needs.prepare.outputs.base-image }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -167,19 +160,27 @@ jobs:
           name: vllm-overlay
           path: build-context
 
-      - name: Build and smoke test the overlay
+      - name: Build the vLLM image
         shell: bash
         run: |
-          base_tag="vllm-overlay-base:$BUILD_TAG"
-          build_image="$IMAGE:$BUILD_TAG"
+          base_tag="vllm-overlay-base:$BUILD_TAG-$ARCH"
           docker pull --platform "linux/$ARCH" "$BASE_IMAGE"
           docker tag "$BASE_IMAGE" "$base_tag"
           trap 'docker image rm "$base_tag" >/dev/null' EXIT
-          docker buildx build --builder default --load --provenance=false --network none \
-            --file docker/vllm/Dockerfile --platform "linux/$ARCH" \
-            --build-arg "BASE_IMAGE=$base_tag" --tag "$build_image" build-context
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$build_image")" = "linux/$ARCH"
-          docker run --rm --network none --entrypoint python3 "$build_image" -c \
+          docker buildx build --builder default \
+            --file docker/vllm/Dockerfile \
+            --platform "linux/$ARCH" \
+            --build-arg "BASE_IMAGE=$base_tag" \
+            --build-arg "IMAGE_SOURCE=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --build-arg "VLLM_SHA=${VLLM_SHA,,}" \
+            --network none --load --provenance=false \
+            --tag "$IMAGE_REPO:$BUILD_TAG-$ARCH" build-context
+
+      - name: Smoke test
+        run: |
+          image="$IMAGE_REPO:$BUILD_TAG-$ARCH"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
+          docker run --rm --network none --entrypoint python3 "$image" -c \
             'import torch, vllm; assert torch.version.cuda; print(f"vLLM {vllm.__version__}, CUDA {torch.version.cuda}")'
 
       - name: Log in to GHCR
@@ -189,11 +190,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push architecture image
-        run: docker push "$IMAGE:$BUILD_TAG"
+      - name: Push the architecture image
+        run: docker push "$IMAGE_REPO:$BUILD_TAG-$ARCH"
 
   manifest:
-    name: Publish multi-arch vLLM image
+    name: Publish the multi-arch image
     needs: build
     runs-on: [self-hosted, Linux, X64]
     permissions:
@@ -206,10 +207,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish image tag
+      - name: Publish the image tag
         env:
           TAG: ${{ inputs.output-tag }}
         run: |
-          docker buildx imagetools create --tag "$IMAGE:$TAG" \
-            "$IMAGE:build-$GITHUB_RUN_ID-amd64" \
-            "$IMAGE:build-$GITHUB_RUN_ID-arm64"
+          docker buildx imagetools create \
+            --tag "$IMAGE_REPO:$TAG" \
+            "$IMAGE_REPO:$BUILD_TAG-amd64" \
+            "$IMAGE_REPO:$BUILD_TAG-arm64"
