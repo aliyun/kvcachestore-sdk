@@ -90,10 +90,12 @@ jobs:
             fi
           fi
           # Serialize shared uv cache mounts so parallel stages cannot time out on uv locks.
+          # The wheel size check is for PyPI uploads.
           sed -E 's@(--mount=type=cache,target=/opt/uv/cache)([[:space:]]|$)@\1,sharing=locked\2@g' docker/Dockerfile |
             docker buildx build --load --provenance=false \
               --file - --target vllm-openai --platform "linux/$ARCH" \
               --build-arg max_jobs=16 --build-arg nvcc_threads=2 \
+              --build-arg RUN_WHEEL_CHECK=false \
               --build-arg "VLLM_BUILD_COMMIT=$COMMIT" "${build_args[@]}" \
               --tag "$build_image" .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$build_image")" = "linux/$ARCH"
