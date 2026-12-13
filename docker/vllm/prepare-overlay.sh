@@ -12,7 +12,8 @@ if [[ ! "$VLLM_SHA" =~ ^[a-fA-F0-9]{40}$ ]]; then
 fi
 
 base="$VLLM_BASE_REPOSITORY:$BASE_TAG"
-metadata="$(docker buildx imagetools inspect "$base" \
+inspect_ref="$base${BASE_DIGEST:+@$BASE_DIGEST}"
+metadata="$(docker buildx imagetools inspect "$inspect_ref" \
   --format '{"manifest":{{json .Manifest}},"images":{{json .Image}}}' | jq -er '
     def source_commit($arch):
       if ([.manifest.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch)] | length) != 1

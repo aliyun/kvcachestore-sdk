@@ -1,0 +1,19 @@
+name: Test locked BOM
+run-name: Test ${{ inputs.bom }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      bom:
+        description: Directory under bom/
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+    with:
+      bom: ${{ inputs.bom }}

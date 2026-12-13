@@ -1,0 +1,12 @@
+kvcs:
+  version: 0.8.0
+mooncake:
+  pr: 6345
+  ref: f86c33cc6e6ad6596752d610d01d30d0e3e977ca
+  kvcs-sdk-version: 0.6.0
+sglang:
+  base-image: docker.io/lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97
+vllm:
+  base-image: docker.io/vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
+  pr: 73967
+  ref: 4118c19016caaf2a2c1fd2cf91f4c54e7472874b
