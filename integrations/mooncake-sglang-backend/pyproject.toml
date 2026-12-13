@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mooncake-sglang-backend"
+version = "0.1.0"
+description = "External Mooncake KVCS prefix-sharing HiCache backend for SGLang 0.5.20"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["sglang==0.5.20"]
+
+[project.entry-points."sglang.srt.plugins"]
+mooncake_kvcs_prefix = "mooncake_sglang_backend.plugin:register"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "build>=1", "tomli>=2; python_version<'3.11'"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["mooncake_sglang_backend*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]

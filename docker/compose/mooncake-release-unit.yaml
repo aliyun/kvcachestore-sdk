@@ -1,0 +1,41 @@
+services:
+  client:
+    image: python:3.12-slim
+    working_dir: /repo
+    cpus: 2
+    mem_limit: 2g
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      VLLM034_SOURCE: /tmp/vllm034-source
+      PYTHONPATH: /repo/integrations/mooncake-vllm-connector:/repo/integrations/mooncake-vllm-connector/tests:/repo/integrations/mooncake-sglang-backend
+    volumes:
+      - ../..:/repo:ro
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        python3 -m pip install --no-cache-dir 'pytest==9.2.0' 'numpy==1.26.4' 'build>=1' 'setuptools>=77' wheel
+        python3 - <<'PY'
+        import base64, hashlib, json, os, urllib.request
+        from pathlib import Path
+        sha = '62d4bc3c7e33b1b6c906e233e6af2d3506c482ca'
+        prefix = 'vllm/distributed/kv_transfer/kv_connector/'
+        for name in ['v1/base.py', 'v1/mooncake/store/layout.py', 'v1/mooncake/store/data.py', 'v1/mooncake/store/worker.py', 'v1/mooncake/store/connector.py', 'v1/mooncake/store/protocol.py', 'utils.py']:
+            path = prefix + name
+            url = 'https://api.github.com/repos/vllm-project/vllm/contents/' + path + '?ref=' + sha
+            request = urllib.request.Request(url, headers={'User-Agent': 'Mooncake-SDK-unit-tests'})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                info = json.load(response)
+            data = base64.b64decode(info['content'])
+            blob = b'blob ' + str(len(data)).encode() + b'\0' + data
+            assert hashlib.sha1(blob, usedforsecurity=False).hexdigest() == info['sha']
+            destination = Path(os.environ['VLLM034_SOURCE']) / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+        print('Official vLLM source:', sha)
+        PY
+        python3 -m pytest -p no:cacheprovider -q docker/mooncake/test_release.py
+        python3 -m pytest -p no:cacheprovider -q integrations/mooncake-vllm-connector/tests
+        python3 -m pytest -p no:cacheprovider -q integrations/mooncake-sglang-backend/tests

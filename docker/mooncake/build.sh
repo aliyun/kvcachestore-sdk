@@ -8,6 +8,9 @@
 
 set -euo pipefail
 
+SDK_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+SDK_SHA="$(git -C "$SDK_ROOT" rev-parse HEAD)"
+MOONCAKE_CPU_RELEASE="${MOONCAKE_CPU_RELEASE:-0}"
 MOONCAKE_REPO="${MOONCAKE_REPO:-https://github.com/kvcache-ai/Mooncake.git}"
 MOONCAKE_REF="${MOONCAKE_REF:-main}"
 KVCS_VERSION="${KVCS_VERSION:-}"
@@ -49,6 +52,42 @@ case "$KVCS_VERSION" in
     ;;
 esac
 
+# Original workflow inputs are sufficient: an independent release tag selects
+# CPU packaging; floating/scheduled tags keep upstream's CUDA recipe.
+IMAGE_TAG="${IMAGE_NAME##*:}"
+if [[ "$MOONCAKE_CPU_RELEASE" = "1" || "$IMAGE_TAG" == *-pr* || "$IMAGE_TAG" == *-kvcs[0-9]* ]]; then
+  [[ "$MOONCAKE_REF" =~ ^[0-9a-f]{40}$ ]] || {
+    echo "ERROR: CPU release requires a public full 40-character Mooncake SHA" >&2
+    exit 2
+  }
+  [ "$KVCS_VERSION" = "0.6.0" ] || {
+    echo "ERROR: this release supports libkvcs 0.6.0 only" >&2
+    exit 2
+  }
+  [[ "$IMAGE_NAME" =~ ^ghcr\.io/aliyun/kvcs/mooncake:([0-9][a-zA-Z0-9_.-]*)-pr([1-9][0-9]*)-([0-9a-f]{12})-kvcs0\.6\.0-(amd64|arm64)$ ]] || {
+    echo "ERROR: CPU release requires version-pr<positivePR>-<sha12>-kvcs0.6.0-<arch>; no floating tags" >&2
+    exit 2
+  }
+  TAG_VERSION="${BASH_REMATCH[1]}"
+  MOONCAKE_PR="${BASH_REMATCH[2]}"
+  TAG_SHA="${BASH_REMATCH[3]}"
+  TARGETARCH="${BASH_REMATCH[4]}"
+  [ "$TAG_SHA" = "${MOONCAKE_REF:0:12}" ] && [ "${#IMAGE_TAG}" -le 128 ] || {
+    echo "ERROR: release tag SHA or length mismatch" >&2
+    exit 2
+  }
+  case "$(uname -m)" in
+    x86_64) HOSTARCH=amd64 ;;
+    aarch64|arm64) HOSTARCH=arm64 ;;
+    *) echo "ERROR: unsupported native architecture" >&2; exit 2 ;;
+  esac
+  [ "$TARGETARCH" = "$HOSTARCH" ] || {
+    echo "ERROR: release tag architecture does not match native host" >&2
+    exit 2
+  }
+  MOONCAKE_CPU_RELEASE=1
+fi
+
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/mooncake-build.XXXXXX")"
 trap 'rm -rf "$WORKDIR"' EXIT
 
@@ -58,6 +97,77 @@ git -C "${WORKDIR}/mooncake" remote add origin "${MOONCAKE_REPO}"
 git -C "${WORKDIR}/mooncake" fetch --depth 1 origin "${MOONCAKE_REF}"
 git -C "${WORKDIR}/mooncake" checkout FETCH_HEAD
 cd "${WORKDIR}/mooncake"
+
+SOURCE_SHA="$(git rev-parse HEAD)"
+if [ "$MOONCAKE_CPU_RELEASE" = "1" ]; then
+  [ "$SOURCE_SHA" = "$MOONCAKE_REF" ] || {
+    echo "ERROR: checked-out Mooncake SHA differs from requested full SHA" >&2
+    exit 2
+  }
+  SOURCE_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+  [ "$TAG_VERSION" = "${SOURCE_VERSION//+/-}" ] || {
+    echo "ERROR: release tag version differs from source pyproject version $SOURCE_VERSION" >&2
+    exit 2
+  }
+  git fetch --depth 1 https://github.com/kvcache-ai/Mooncake.git "refs/pull/$MOONCAKE_PR/head"
+  [ "$(git rev-parse FETCH_HEAD)" = "$SOURCE_SHA" ] || {
+    echo "ERROR: release source SHA is not the actual upstream PR head" >&2
+    exit 2
+  }
+  # Archive the pinned SDK commit, never the uncommitted working tree. Missing
+  # backend/helper paths fail closed until the reviewed SDK branch includes them.
+  mkdir -p .kvcs-delivery/connector .kvcs-delivery/sglang-backend .kvcs-sdk
+  git -C "$SDK_ROOT" archive "$SDK_SHA" \
+    integrations/mooncake-vllm-connector integrations/mooncake-sglang-backend \
+    docker/mooncake/delivery docker/mooncake/release_manifest.py \
+    docker/mooncake/release.Dockerfile | tar -x -C .kvcs-sdk
+  cp .kvcs-sdk/docker/mooncake/release.Dockerfile .kvcs-release.Dockerfile
+  cp -a .kvcs-sdk/integrations/mooncake-vllm-connector/. .kvcs-delivery/connector/
+  cp -a .kvcs-sdk/integrations/mooncake-sglang-backend/. .kvcs-delivery/sglang-backend/
+  cp -a .kvcs-sdk/docker/mooncake/delivery/. .kvcs-delivery/
+  cp .kvcs-sdk/docker/mooncake/release_manifest.py .kvcs-delivery/
+  rm -rf .kvcs-sdk
+  if [ "${MOONCAKE_DRY_RUN:-0}" = "1" ]; then
+    echo ">> CPU release inputs resolved (Mooncake=$SOURCE_SHA SDK=$SDK_SHA libkvcs=$KVCS_VERSION arch=$TARGETARCH)"
+    exit 0
+  fi
+  # The workflow publishes both the arch tag and base index. Neither may exist.
+  # Only an explicit registry not-found response establishes absence; auth,
+  # transport and other failures must not be interpreted as permission to push.
+  for candidate in "$IMAGE_NAME" "${IMAGE_NAME%-${TARGETARCH}}"; do
+    if docker buildx imagetools inspect "$candidate" > "$WORKDIR/inspect.log" 2>&1; then
+      echo "ERROR: release image tag already exists: $candidate" >&2
+      exit 2
+    elif ! python3 - "$WORKDIR/inspect.log" "$candidate" <<'PY'
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text().lower()
+absent = (re.search(r'manifest unknown|no such manifest', text)
+          or re.search(r'(?:^|\n)error: ' + re.escape(sys.argv[2].lower()) + r': not found\s*$', text))
+blocked = re.search(r'unauthorized|denied|forbidden|authentication|timeout|connection|tls|no such host', text)
+sys.exit(0 if absent and not blocked else 1)
+PY
+    then
+      echo "ERROR: could not confirm release image tag absence: $candidate" >&2
+      exit 2
+    fi
+  done
+  [ "$(git rev-parse HEAD)" = "$MOONCAKE_REF" ] || exit 2
+  docker buildx build --platform "linux/$TARGETARCH" --load --provenance=false \
+    --build-arg "MOONCAKE_SHA=$SOURCE_SHA" --build-arg "SDK_SHA=$SDK_SHA" \
+    --build-arg "MOONCAKE_PR=$MOONCAKE_PR" --build-arg "IMAGE_NAME=$IMAGE_NAME" \
+    --build-arg "KVCS_VERSION=$KVCS_VERSION" --build-arg "KVCS_APT_VERSION=0.6.0-1" \
+    --build-arg "BUILD_JOBS=$BUILD_JOBS" \
+    -f .kvcs-release.Dockerfile -t "$IMAGE_NAME" .
+  docker run --rm --entrypoint python "$IMAGE_NAME" -c '
+from mooncake.store import MooncakeDistributedStore
+s = MooncakeDistributedStore()
+assert type(s.safe_close_supported) is bool
+assert callable(s.register_key_prefixes)
+'
+  docker run --rm --entrypoint mooncake_master "$IMAGE_NAME" --version
+  docker run --rm --entrypoint mooncake_client "$IMAGE_NAME" --version
+  exit 0
+fi
 
 for arg in WITH_KVCS KVCS_VERSION; do
   if ! grep -qE "^ARG[[:space:]]+${arg}([[:space:]]|=|$)" docker/mooncake.Dockerfile; then
