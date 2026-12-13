@@ -16,6 +16,10 @@ on:
         description: 'Tag to publish to GHCR.'
         required: true
         type: string
+      mooncake-wheel-version:
+        description: 'Optional mooncake-transfer-engine-cuda13 version (e.g. 0.3.14). Leave blank to keep the base image version.'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -71,6 +75,7 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       BASE_IMAGE: ${{ needs.prepare.outputs.base-image }}
+      MOONCAKE_WHEEL_VERSION: ${{ inputs.mooncake-wheel-version }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -84,16 +89,29 @@ jobs:
       - name: Build the vLLM image
         shell: bash
         run: |
+          if [[ -n "$MOONCAKE_WHEEL_VERSION" && ! "$MOONCAKE_WHEEL_VERSION" =~ ^[0-9][a-zA-Z0-9._+-]*$ ]]; then
+            echo '::error::mooncake-wheel-version must be an exact version.'
+            exit 1
+          fi
           base_tag="vllm-overlay-base:$BUILD_TAG-$ARCH"
           docker pull --platform "linux/$ARCH" "$BASE_IMAGE"
           docker tag "$BASE_IMAGE" "$base_tag"
           trap 'docker image rm "$base_tag" >/dev/null' EXIT
+          if [[ -n "$MOONCAKE_WHEEL_VERSION" ]]; then
+            # Let the base image's Python select the native wheel before the offline build.
+            mkdir build-context/wheels
+            docker run --rm --platform "linux/$ARCH" --user "$(id -u):$(id -g)" \
+              --volume "$PWD/build-context/wheels:/wheels" --entrypoint python3 "$base_tag" \
+              -B -m pip download --disable-pip-version-check --no-cache-dir --no-deps \
+              --only-binary=:all: --dest /wheels "mooncake-transfer-engine-cuda13==$MOONCAKE_WHEEL_VERSION"
+          fi
           docker buildx build --builder default \
             --file docker/vllm/Dockerfile \
             --platform "linux/$ARCH" \
             --build-arg "BASE_IMAGE=$base_tag" \
             --build-arg "IMAGE_SOURCE=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --build-arg "VLLM_SHA=${VLLM_SHA,,}" \
+            --build-arg MOONCAKE_WHEEL_VERSION \
             --network none --load --provenance=false \
             --tag "$IMAGE_REPO:$BUILD_TAG-$ARCH" build-context
 
@@ -101,8 +119,26 @@ jobs:
         run: |
           image="$IMAGE_REPO:$BUILD_TAG-$ARCH"
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
-          docker run --rm --network none --entrypoint python3 "$image" -c \
-            'import torch, vllm; assert torch.version.cuda; print(f"vLLM {vllm.__version__}, CUDA {torch.version.cuda}")'
+          docker run --rm -i --network none -e MOONCAKE_WHEEL_VERSION --entrypoint python3 "$image" -B - <<'PY'
+          import os
+          from importlib.metadata import version
+          from importlib.util import find_spec
+
+          import torch
+          import vllm
+
+          assert torch.version.cuda
+          print(f"vLLM {vllm.__version__}, CUDA {torch.version.cuda}")
+          expected = os.environ.get("MOONCAKE_WHEEL_VERSION")
+          if expected:
+              assert torch.version.cuda.startswith("13."), torch.version.cuda
+              actual = version("mooncake-transfer-engine-cuda13")
+              assert actual == expected, (actual, expected)
+              # Importing the native extension requires a GPU driver on the runner.
+              store = find_spec("mooncake.store")
+              assert store is not None
+              print(f"Mooncake {actual}: {store.origin}")
+          PY
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
