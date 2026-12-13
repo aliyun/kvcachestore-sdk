@@ -1,0 +1,14 @@
+{
+  "kv_connector": "MooncakeDummyConnector",
+  "kv_connector_module_path": "mooncake_vllm_connector.connector",
+  "kv_role": "kv_both",
+  "kv_load_failure_policy": "recompute",
+  "kv_connector_extra_config": {
+    "real_client_address": "127.0.0.1:50052",
+    "local_buffer_size": 16777216,
+    "read_buffer_size": 134217728,
+    "write_buffer_size": 134217728,
+    "load_async": true,
+    "cache_prefix": "auto"
+  }
+}

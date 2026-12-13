@@ -1,0 +1,15 @@
+mooncake-vllm-connector
+Copyright contributors to the Mooncake project.
+
+Constructor, cache-registration and thread/lookup orchestration are adapted
+from vLLM 0.34.0, commit 62d4bc3:
+vllm/distributed/kv_transfer/kv_connector/v1/mooncake/store/connector.py
+vllm/distributed/kv_transfer/kv_connector/v1/mooncake/store/worker.py
+Copyright contributors to the vLLM project. Apache License 2.0.
+The original vLLM transfer-thread scaffolding is adapted from
+vllm-project/vllm-ascend (distributed/kv_transfer/kv_pool/ascend_store/).
+
+Changes: bypass native real-Store constructors; host-only registered staging;
+local copy runtime; wakeable cancellation/shutdown; reset and sleep disabled.
+The installed vLLM scheduler, coordinator, layouts, token databases, handlers
+and completion protocols are reused at runtime, not bundled in this wheel.
