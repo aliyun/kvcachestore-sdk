@@ -44,6 +44,25 @@ All testing lives in `ci.yml`; `images.yml` is a pure artifact pipeline.
 - The daily `mainline` build discovers the newest release from the repo manifest
   and does not wait for `VERSION` bumps.
 
+## BOM Maintenance
+
+- Maintain one aligned set of KVCS, Mooncake, vLLM and SGLang versions per
+  `bom/YYYY.MM/` directory on `main`. The first release has one BOM,
+  `2026.12`, with vLLM 0.34.0. Update fixes in place. Create a new dated
+  directory only when another combination needs ongoing support in parallel.
+- For upstream PR builds, record the optional PR number in `pr` beside the
+  full commit SHA in `ref`. Build from `ref`. Keep `pr` out of the lock file
+  and recipe hash so metadata corrections do not require a rebuild.
+- Edit `bom.yaml` for pinned inputs and each component's `build.sh` and
+  Dockerfile for version-specific steps. Keep tagging, publishing and
+  multi-architecture manifest handling in the shared scripts and `build.yml`.
+- Use `build.yml` to refresh `bom.lock.yaml` for the changed component or
+  `all` for a new BOM or multiple changes. Review the generated image
+  digests and run `python3 -B scripts/bom.py check 2026.12` for this line.
+- Test the locked images with `integration-test.yml`. Keep `verification`
+  pending until end-to-end tests cover the full combination by digest,
+  then record the report URL. See [BOM builds](bom/README.md).
+
 ## Commit & Pull Request Guidelines
 
 - Write code, comments, and user-facing messages in English.

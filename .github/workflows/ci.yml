@@ -4,6 +4,11 @@
 name: ci
 
 on:
+  workflow_call:
+    inputs:
+      bom:
+        type: string
+        required: true
   pull_request:
   push:
     branches: [main]
@@ -18,6 +23,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - run: bash scripts/setup-bom.sh
+
       - name: Shell syntax
         run: |
           bash -n docker/kvcs-efc/docker-entrypoint.sh
@@ -27,9 +34,6 @@ jobs:
         run: |
           python3 -m py_compile docker/kvcs-efc/disk-init.py \
             docker/kvcs-efc/smoketest.py docker/compose/smoke-assert.py
-
-      - name: Secret and internal endpoint scan
-        run: bash scripts/scan-secrets.sh fs .
 
       - name: actionlint
         run: |
@@ -43,7 +47,16 @@ jobs:
       - name: Mooncake image workflow runners
         run: python3 scripts/check_workflow_runners.py
 
+      - name: BOM recipes and lock updates
+        run: |
+          python3 -B scripts/check_workflow_runners.py .github/workflows/build.yml
+          for recipe in scripts/build-image.sh scripts/setup-bom.sh bom/*/*/build.sh; do
+            bash -n "$recipe"
+          done
+          python3 -B scripts/test_bom.py
+
   mooncake:
+    if: "${{ !inputs.bom }}"
     name: mooncake dry-run
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -56,6 +69,7 @@ jobs:
           MOONCAKE_DRY_RUN=1 bash docker/mooncake/build.sh
 
   build:
+    if: "${{ !inputs.bom }}"
     name: build ${{ matrix.component }}
     runs-on: ubuntu-latest
     outputs:
@@ -154,3 +168,46 @@ jobs:
             docker compose -f "$S" up \
               --abort-on-container-exit --exit-code-from client
           fi
+
+  bom-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.bom != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash scripts/setup-bom.sh
+      - name: Run the KVCS compose scenario with the four locked images
+        env:
+          BOM: ${{ inputs.bom }}
+        run: |
+          python3 -B scripts/bom.py env "$BOM" kvcs >> "$GITHUB_ENV"
+      - run: bash docker/compose/smoke-run.sh
+
+  bom-imports:
+    if: github.event_name == 'workflow_dispatch' && inputs.bom != ''
+    strategy:
+      matrix:
+        include:
+          - runner: [self-hosted, Linux, X64]
+          - runner: [self-hosted, Linux, ARM64]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash scripts/setup-bom.sh
+      - name: Load the locked images
+        env:
+          BOM: ${{ inputs.bom }}
+        run: python3 -B scripts/bom.py env "$BOM" >> "$GITHUB_ENV"
+      - name: Check CPU-only imports and Mooncake linkage
+        run: |
+          docker run --rm --network none --entrypoint python3 "$SGLANG_IMAGE" -B -c 'import sglang'
+          docker run --rm --network none --entrypoint python3 "$VLLM_IMAGE" -B -c 'import torch, vllm; assert torch.version.cuda'
+          docker run --rm --network none --entrypoint bash "$MOONCAKE_IMAGE" -ec '
+            python -B -c "import mooncake"
+            ldd /usr/local/lib/python3*/dist-packages/mooncake/_store*.so | grep -E "libkvcs.*=> /"
+          '

@@ -1,0 +1,28 @@
+verification: pending
+kvcs:
+  recipe-sha256: f1a9f0784e67aab5e76707d0529eef2105a548eb2c24aa00df8f357fdc4e7461
+  workflow-sha: 7fbfba761399497a8effca1d6562c68268683207
+  run: 47006450454
+  images:
+  - ghcr.io/aliyun/kvcs/kvcs-efc:0.8.0@sha256:d4c0b9cee3dcd9d5ff872da66bdc644342b38bbedf496d2ce3b014d9991cbc0d
+  - ghcr.io/aliyun/kvcs/kvcs-master:0.8.0@sha256:25c7ee65b7c3b9eb49e04e945fb7789c0bbf8bd0863236e9c317423dd911949a
+  - ghcr.io/aliyun/kvcs/kvcs-node-manager:0.8.0@sha256:3afbe38901704ec6126971a6c355208c7095c3af1ac40d0fb7cbd475752918dd
+  - ghcr.io/aliyun/kvcs/kvcs-sdk-client:0.8.0@sha256:db8a3f250501e5015c59dddee9b3d447014b81af350868e497c9c08c971dacc4
+mooncake:
+  recipe-sha256: 7915009efaec801d32915ad0ef7f788ce5890bb511b1f3b2c629e7db9974dcd6
+  workflow-sha: cb79b13d156b85ad6850b6d3952719725482e9a5
+  run: 49057005476
+  images:
+  - ghcr.io/aliyun/kvcs/mooncake:0.3.14-pr6345-f86c33cc-kvcs0.6.0@sha256:7e59ee5f27ac019fe297a67a03667d3e9e83182f1214de49745f6dc3ace8461b
+sglang:
+  recipe-sha256: 918b98b098286f9149045fa2adad6edbc91da67d3a9c79951325f65eeb96cf17
+  workflow-sha: 494a72f1f91b14f4c7c8a0fd306972e203444709
+  run: 48957604568
+  images:
+  - ghcr.io/aliyun/kvcs/sglang:ci-v1.0.0-base-20261212-172543@sha256:d72a4efb7beb93207c22dbb6f9894dd633459f22f62c9ab17f148db3aa91a839
+vllm:
+  recipe-sha256: cff7da56b36cb528b98538770b260182531e58734f082819308e10ea92a24be9
+  workflow-sha: cb79b13d156b85ad6850b6d3952719725482e9a5
+  run: 49074901656
+  images:
+  - ghcr.io/aliyun/kvcs/vllm:0.34.0-pr73967-4118c190@sha256:e7b2989803c3c1ed48f007f6d70dedcc7a28ec8891dabc6cb5ef1c0238c1be26

@@ -1,0 +1,142 @@
+name: Build BOM images
+run-name: Build ${{ inputs.bom }} / ${{ inputs.component }}
+on:
+  workflow_dispatch:
+    inputs:
+      bom:
+        description: Directory under bom/
+        required: true
+        type: string
+      component:
+        description: Component to rebuild
+        type: choice
+        required: true
+        options: [all, kvcs, mooncake, sglang, vllm]
+      write-back:
+        description: Commit the lock to the selected non-default branch
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  BOM: ${{ inputs.bom }}
+  COMPONENT: ${{ inputs.component }}
+
+jobs:
+  plan:
+    runs-on: [self-hosted, Linux, X64]
+    outputs:
+      components: ${{ steps.plan.outputs.components }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash scripts/setup-bom.sh
+      - id: plan
+        env:
+          WRITE_BACK: ${{ inputs.write-back }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$WRITE_BACK" == true && ( "$GITHUB_REF_TYPE" != branch || "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" ) ]]; then
+            echo "::error::Use a working branch for lock updates."
+            exit 2
+          fi
+          plan=$(python3 -B scripts/bom.py plan "$BOM" "$COMPONENT")
+          jq -r '"components=" + (map(.component) | unique | tojson)' <<<"$plan" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.plan.outputs.components) }}
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: [self-hosted, Linux, X64]
+          - arch: arm64
+            runner: [self-hosted, Linux, ARM64]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash scripts/setup-bom.sh
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push native images
+        env:
+          COMPONENT: ${{ matrix.component }}
+          ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ matrix.component == 'vllm' && github.token || '' }}
+        run: bash scripts/build-image.sh "$BOM" "$COMPONENT" "$ARCH" --push
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.component }}-${{ matrix.arch }}
+          path: image-digests/*.digest
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  manifest:
+    needs: build
+    runs-on: [self-hosted, Linux, X64]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash scripts/setup-bom.sh
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: image-digests
+      - name: Merge by digest and update the lock
+        run: python3 -B scripts/bom.py publish "$BOM" "$COMPONENT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bom-lock
+          path: bom/${{ inputs.bom }}/bom.lock.yaml
+          if-no-files-found: error
+          overwrite: true
+
+  write-back:
+    if: inputs.write-back
+    needs: manifest
+    runs-on: [self-hosted, Linux, X64]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash scripts/setup-bom.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: bom-lock
+          path: bom/${{ inputs.bom }}
+      - name: Commit the new lock only if the source branch has not moved
+        run: |
+          set -euo pipefail
+          python3 -B scripts/bom.py check "$BOM"
+          test "$(git ls-remote --refs origin "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA"
+          git add -- "bom/$BOM/bom.lock.yaml"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "docker: lock $BOM $COMPONENT images"
+          git push origin "HEAD:$GITHUB_REF"

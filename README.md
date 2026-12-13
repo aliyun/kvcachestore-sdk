@@ -9,6 +9,8 @@ SDK tarballs (`x86_64` / `aarch64`) and Python wheels are attached to each
 
 ## Docker Images
 
+See [BOM builds](bom/) to build and test pinned KVCS, Mooncake, vLLM and SGLang combinations.
+
 Images are published under `ghcr.io/aliyun/kvcs`:
 
 | Image | Purpose |

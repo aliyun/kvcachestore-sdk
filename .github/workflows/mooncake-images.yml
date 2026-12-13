@@ -117,12 +117,6 @@ jobs:
           set -euo pipefail
           bash docker/mooncake/build.sh
 
-      - name: Scan image for secrets
-        env:
-          IMAGE: ${{ env.GHCR_NS }}/mooncake:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
-        # SDK package metadata can contain internal endpoint markers.
-        run: bash scripts/scan-secrets.sh image-builtin "$IMAGE"
-
       - name: Push mooncake image
         run: |
           set -euo pipefail

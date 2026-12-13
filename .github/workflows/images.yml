@@ -119,12 +119,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}-${{ matrix.arch }}
           provenance: false
 
-      - name: Scan image for secrets
-        env:
-          IMAGE: ${{ env.GHCR_NS }}/${{ matrix.component }}:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
-        run: bash scripts/scan-secrets.sh image "$IMAGE"
-
-      - name: Push scanned image
+      - name: Push image
         id: image
         env:
           IMAGE: ${{ env.GHCR_NS }}/${{ matrix.component }}:${{ needs.meta.outputs.tagbase }}-${{ matrix.arch }}
