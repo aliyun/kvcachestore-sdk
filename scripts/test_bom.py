@@ -72,7 +72,6 @@ class TestBom(unittest.TestCase):
             docker = work / "bin/docker"
             docker.write_text(DOCKER)
             docker.chmod(0o755)
-            (work / "scripts/scan-secrets.sh").write_text("exit 0\n")
             (work / "docker/mooncake").mkdir(parents=True)
             (work / "docker/mooncake/build.sh").write_text('test "${#MOONCAKE_REF}" = 40\n')
             (work / "docker/vllm").mkdir()

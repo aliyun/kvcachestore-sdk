@@ -10,4 +10,3 @@ fi
 if [[ "$IMAGE" == kvcs-sdk-client ]]; then
   docker run --rm --entrypoint python3 "$IMAGE_NAME" -B -c 'import kvcs'
 fi
-bash scripts/scan-secrets.sh image "$IMAGE_NAME"

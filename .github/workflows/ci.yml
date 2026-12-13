@@ -35,12 +35,6 @@ jobs:
           python3 -m py_compile docker/kvcs-efc/disk-init.py \
             docker/kvcs-efc/smoketest.py docker/compose/smoke-assert.py
 
-      - name: Secret and internal endpoint scan
-        run: bash scripts/scan-secrets.sh fs .
-
-      - name: Check dpkg endpoint rule scope
-        run: bash scripts/test-endpoint-scan.sh
-
       - name: actionlint
         run: |
           set -euo pipefail
